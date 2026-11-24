@@ -1,0 +1,6 @@
+motivation: m4_repair
+status: PLANNED (Phase 3) — Go/No-Go experiment for H3
+requirements:
+  - branches from one shared Report-SFT checkpoint
+  - equal optimizer updates / sample pools / trainable modules
+  - cluster bootstrap by study

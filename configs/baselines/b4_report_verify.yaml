@@ -1,0 +1,6 @@
+method: b4_report_verify
+tasks: [report, verify]         # Phase 3 (verify head joins the training graph)
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+loss_weights: {report: 1.0, verify: 1.0}

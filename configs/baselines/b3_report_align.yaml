@@ -1,0 +1,6 @@
+method: b3_report_align
+tasks: [report, align]          # Phase 3
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+loss_weights: {report: 1.0, align: 1.0}

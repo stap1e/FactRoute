@@ -1,0 +1,29 @@
+# Base config: every run config inherits from here (see factroute/utils/config.py).
+paths_file: configs/paths.yaml
+
+seed: 2026                # final experiments also run 1024 / 3407 (Phase 4+)
+device: cuda:0            # scripts translate this to CUDA_VISIBLE_DEVICES before torch import
+
+generation:
+  do_sample: false
+  num_beams: 1
+  max_new_tokens: 256
+
+training:
+  learning_rate: 1.0e-4
+  vision_learning_rate: 1.0e-5
+  projector_learning_rate: 1.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 16
+  max_grad_norm: 1.0
+  epochs: 3
+  gradient_checkpointing: true
+  sft_max_length: 896
+
+loss_weights:             # multitask lambdas (B2-B5); report loss always kept
+  report: 1.0
+  fact: 1.0
+  align: 1.0
+  verify: 1.0

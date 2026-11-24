@@ -1,0 +1,13 @@
+dataset: mimic_cxr
+inherit_base: configs/base.yaml
+
+data:
+  root_key: mimic_root            # key into configs/paths.yaml
+  annotation_file: annotation.json   # Chen-format: train/val/test, CheXpert labels embedded
+  image_root: mimic_cxr_jpg          # relative to root
+  report_protocol: findings          # main protocol: image(s) -> findings
+  use_clinical_context: false        # extension B uses indication/history when available
+
+splits:
+  official: true                     # splits come from the source annotation; never re-split
+  patient_level: true

@@ -1,0 +1,8 @@
+# Machine-specific paths — the ONLY file that needs editing when moving hosts.
+# Nothing else in the repo may hardcode host paths.
+paths:
+  medgemma_dir: /data/lhy_data/models/medgemma-1.5-4b-it
+  ckpt_zoo_dir: /data/lhy_data/rg/checkpoints       # stanford/chexbert/chexbert.pth
+  mimic_root: /data/lhy_data/rg/mimic_cxr_chen      # annotation.json + mimic_cxr_jpg/
+  iu_root: /data/lhy_data/rg/iu_x-ray_chen          # annotation.json + images/
+  outputs_root: outputs

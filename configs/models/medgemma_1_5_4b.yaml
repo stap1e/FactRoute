@@ -1,0 +1,20 @@
+model: medgemma
+inherit_base: configs/base.yaml
+
+model_cfg:
+  name_key: medgemma_dir          # key into configs/paths.yaml
+  torch_dtype: bfloat16
+  quantization: none
+  attn_implementation: sdpa
+  # Verified on transformers 5.8.0 / Gemma3ForConditionalGeneration:
+  # add_special_tokens=False everywhere (chat template emits <bos>);
+  # generation eos = [1, 106] (<eos>, <end_of_turn>).
+  # Chat template / module names are introspected at load, never assumed.
+
+lora:
+  enabled: true
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: auto_discover   # resolves to the LM-only regex in factroute/models/lora.py
+  setting: A                      # A: freeze vision+projector, train LM LoRA

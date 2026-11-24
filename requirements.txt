@@ -1,0 +1,14 @@
+# Verified against the host conda env `rg` (python 3.10.20):
+#   torch 2.11.0+cu126, transformers 5.8.0, peft 0.19.1, accelerate 1.13.0.
+# FactRoute does NOT create its own env; run inside `conda activate rg`.
+torch>=2.5
+transformers>=5.8
+peft>=0.19
+accelerate>=1.0
+numpy
+pandas
+scikit-learn
+PyYAML
+pytest
+pycocoevalcap
+Pillow

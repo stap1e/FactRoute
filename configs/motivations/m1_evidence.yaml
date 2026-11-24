@@ -1,0 +1,4 @@
+motivation: m1_evidence
+driver: scripts/run_motivation.py m1
+inputs: [outputs/facts/*.jsonl]
+outputs: [outputs/metrics/motivation1_report.md, outputs/metrics/fact_source_distribution.csv]

@@ -1,0 +1,5 @@
+motivation: m2_supervision
+status: PLANNED (Phase 3) — needs evidence-filtered report reconstruction
+requirements:
+  - rebuild training report sequences (not label masking alone)
+  - arms: M2-A..M2-E with matched length/compute controls

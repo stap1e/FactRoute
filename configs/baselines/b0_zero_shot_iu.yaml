@@ -1,0 +1,5 @@
+method: b0_zero_shot
+task: report_sft
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: iu_xray
+lora: {enabled: false}          # frozen backbone, inference only

@@ -1,0 +1,5 @@
+method: b7_fact_only
+task: fact_prediction           # generative YES/NO/UNCERTAIN SFT
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

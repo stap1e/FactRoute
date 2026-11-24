@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factroute"
+version = "0.1.0"
+description = "FactRoute: Evidence-Aware Supervision Routing for Medical Report Generation"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["factroute*"]
+
+[tool.pytest.ini_options]
+markers = [
+    "gpu: requires a real GPU and the MedGemma weights (deselect with -m 'not gpu')",
+    "real_tokenizer: requires the real MedGemma processor files",
+]

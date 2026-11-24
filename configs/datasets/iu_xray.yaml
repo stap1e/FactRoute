@@ -1,0 +1,17 @@
+dataset: iu_xray
+inherit_base: configs/base.yaml
+
+data:
+  root_key: iu_root
+  annotation_file: annotation.json
+  image_root: images
+  report_protocol: findings
+  use_clinical_context: false
+
+splits:
+  official: true
+  patient_level: true
+  note: >
+    IU X-Ray uses the public Chen split as shipped in the source annotation
+    (patient-level by construction). If a future manifest needs a re-split,
+    it must be patient-level, seeded, and reported against the public split.

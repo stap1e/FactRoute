@@ -1,0 +1,5 @@
+method: b6_text_only
+task: text_only                 # language-prior ceiling (images removed)
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

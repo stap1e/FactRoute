@@ -1,0 +1,4 @@
+motivation: m3_acquisition
+driver: scripts/run_motivation.py m3-features --dataset mimic_cxr --limit 60
+follow_up: scripts/train_probe.py --features outputs/probes/features_mimic_cxr.npz
+status: small-scale correctness only (Phase 2); full runs need Phase-3 approval
