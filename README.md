@@ -70,3 +70,5 @@ motivations M1–M5, factroute PLANNED), `scripts/` (thin entries),
 
 Status of every module: `docs/go_no_go_report.md`.
 Research hypotheses: `docs/research_hypotheses.md`.
+Result ledger (frozen table structure, artifact-cited numbers only):
+`experiments/RESULTS.md`.
