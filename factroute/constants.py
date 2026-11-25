@@ -18,11 +18,34 @@ CONDITIONS = [
     "no_finding",
 ]
 
-# CheXpert label semantics as stored in the source annotation.json floats:
-# 1.0 positive, 0.0 negative, NaN = blank/not mentioned. (Uncertain is folded
-# into NaN at the source; see docs/data_protocol.md for the convention audit.)
+# CheXpert-labeler values as stored in the source annotation.json, verified on
+# the raw files (independent review CR-03): MIMIC-CXR carries {1.0, 0.0, -1.0}
+# and IU X-Ray {1.0, 0.0}; neither file contains a NaN cell.
+#   1.0   positive
+#   0.0   negative OR not mentioned — the source folds "blank" into 0.0, so the
+#         two cannot be separated; supervising 0.0 as NO adopts "blank = negative"
+#  -1.0   uncertain (the labeler saw a hedged mention); NEVER folded into absent
+#   None  unknown (no label); never supervised as a verdict
 LABEL_POSITIVE = 1.0
 LABEL_NEGATIVE = 0.0
+LABEL_UNCERTAIN = -1.0
+LABEL_VALUES = (LABEL_POSITIVE, LABEL_NEGATIVE, LABEL_UNCERTAIN)
+LABEL_STATES = {LABEL_POSITIVE: "positive", LABEL_NEGATIVE: "negative",
+                LABEL_UNCERTAIN: "uncertain"}
+
+
+def label_state(value):
+    """Stored label -> 'positive' | 'negative' | 'uncertain' | None (unknown).
+
+    Raises on any value outside the verified domain, so a new source with a
+    different label convention fails loudly instead of being mis-labelled.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return None
+    if value not in LABEL_STATES:
+        raise ValueError(f"label {value!r} is not a stored CheXpert value "
+                         f"{LABEL_VALUES}; audit the source convention first")
+    return LABEL_STATES[value]
 
 # Fact polarity / mention states (H1 machinery) — UNMENTIONED != ABSENT.
 POLARITY_PRESENT = "present"

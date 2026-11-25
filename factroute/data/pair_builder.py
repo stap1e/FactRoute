@@ -7,29 +7,19 @@
 
 Every instance keeps its study_id so cluster bootstrap and leakage checks can
 group by study. Instances never contain the target report as model input.
+
+Label semantics (factroute.constants): 1.0 -> YES, 0.0 -> NO, -1.0 -> UNCERTAIN,
+None -> no instance. An UNKNOWN label is never supervised as a verdict: v1 taught
+every blank cell as "UNCERTAIN" (review MJ-13).
 """
 from .. import constants as C
+from .claim_text import SUBJECTS, render_claim
+from .verification_candidates import build_verification_candidates
 
 CONDITION_QUERY = (
     "Look at the chest X-ray. Answer with exactly one word. "
     "Is there {subject}? Answer YES, NO, or UNCERTAIN."
 )
-SUBJECTS = {
-    "enlarged_cardiomediastinum": "an enlarged cardiomediastinum",
-    "cardiomegaly": "cardiomegaly",
-    "lung_opacity": "a lung opacity",
-    "lung_lesion": "a lung lesion",
-    "edema": "pulmonary edema",
-    "consolidation": "a consolidation",
-    "pneumonia": "pneumonia",
-    "atelectasis": "an atelectasis",
-    "pneumothorax": "a pneumothorax",
-    "pleural_effusion": "a pleural effusion",
-    "pleural_other": "another pleural abnormality",
-    "fracture": "a fracture",
-    "support_devices": "a support device",
-    "no_finding": "no acute abnormality",
-}
 
 REPORT_INSTRUCTION = (
     "You are a radiologist. Write the findings section of a chest X-ray report "
@@ -47,6 +37,7 @@ VERDICT_WORD = {
 }
 FACT_WORD = {C.POLARITY_PRESENT: "YES", C.POLARITY_ABSENT: "NO",
              C.POLARITY_UNCERTAIN: "UNCERTAIN"}
+FACT_WORD_BY_LABEL_STATE = {"positive": "YES", "negative": "NO", "uncertain": "UNCERTAIN"}
 
 
 def build_instances(entries, task, facts_by_study=None, split=None):
@@ -70,35 +61,23 @@ def build_instances(entries, task, facts_by_study=None, split=None):
                         "reference": e.report["findings"]})
         elif task == "fact_prediction":
             for cond in C.CONDITIONS:
-                v = e.labels.get(cond)
-                if v is None:
-                    target_word, label_state = "UNCERTAIN", "blank"
-                elif v == C.LABEL_POSITIVE:
-                    target_word, label_state = "YES", "positive"
-                else:
-                    target_word, label_state = "NO", "negative"
+                state = C.label_state(e.labels.get(cond))
+                if state is None:
+                    continue                # unknown label: no verdict to teach
                 out.append({**base, "task": task, "condition": cond,
                             "question": CONDITION_QUERY.format(subject=SUBJECTS[cond]),
-                            "target": target_word, "label_state": label_state,
-                            "label_value": v})
+                            "target": FACT_WORD_BY_LABEL_STATE[state], "label_state": state,
+                            "label_value": e.labels[cond]})
         elif task == "verification":
             if facts_by_study is None:
                 raise ValueError("verification needs facts_by_study")
-            from .negative_sampler import sample_negatives
             facts = facts_by_study.get(e.study_id, [])
-            for cand in sample_negatives(facts, None):
-                claim = f"The X-ray shows {SUBJECTS.get(cand['entity'], cand['entity'])}"
-                if cand.get("laterality") == "left":
-                    claim = f"The X-ray shows {cand['entity']} on the left"
-                elif cand.get("laterality") == "right":
-                    claim = f"The X-ray shows {cand['entity']} on the right"
-                out.append({**base, "task": task,
-                            "negative_type": cand["negative_type"],
-                            "claim": claim + ". Is this claim SUPPORTED, "
-                            "CONTRADICTED, or INSUFFICIENT based on the image?",
-                            "target": VERDICT_WORD[cand["verdict"]],
-                            "verdict": cand["verdict"],
-                            "text_only_detectable": cand["text_only_detectable"]})
+            for cand in build_verification_candidates(facts):
+                out.append({**base, "task": "verification",
+                            **cand,
+                            "claim": render_claim(cand["entity"], cand["claim_polarity"],
+                                                  cand["laterality"]),
+                            "target": VERDICT_WORD[cand["verdict"]]})
         else:
             raise ValueError(f"unknown task '{task}'")
     return out

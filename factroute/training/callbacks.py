@@ -7,12 +7,16 @@ import torch
 
 
 class CSVLogger:
-    def __init__(self, path, fieldnames):
+    def __init__(self, path, fieldnames, append=False):
+        """append=True continues an existing file (resume) instead of
+        truncating the pre-interruption rows."""
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.path = path
-        self.f = open(path, "w", newline="")
+        resume = append and os.path.exists(path) and os.path.getsize(path) > 0
+        self.f = open(path, "a" if resume else "w", newline="")
         self.w = csv.DictWriter(self.f, fieldnames=fieldnames)
-        self.w.writeheader()
+        if not resume:
+            self.w.writeheader()
 
     def log(self, **row):
         self.w.writerow(row)
@@ -23,23 +27,24 @@ class CSVLogger:
 
 
 class GradNormTracker:
-    """Per-module-group gradient norms (spec §7.1 audit) + unexpected-freeze check."""
+    """Per-step total grad norm + per-module norms every `every` steps.
+
+    Must be fed BEFORE the gradients are cleared: v1 recorded after
+    `optimizer.zero_grad(set_to_none=True)`, so every logged value was `{}`
+    (review MJ-05).
+    """
 
     def __init__(self, every=20):
-        self.every = every
+        self.every = max(1, int(every))
         self.step = 0
         self.last = {}
 
-    def record(self, model):
+    def record(self, total_norm=None, by_module_fn=None):
         self.step += 1
-        if self.step % self.every:
-            return
-        norms = {}
-        for n, p in model.named_parameters():
-            if p.grad is not None:
-                top = ".".join(n.split(".")[:3])
-                norms[top] = norms.get(top, 0.0) + float(p.grad.norm() ** 2)
-        self.last = {k: round(v ** 0.5, 5) for k, v in sorted(norms.items())}
+        self.last = {"total": round(float(total_norm), 5)} if total_norm is not None else {}
+        if by_module_fn is not None and self.step % self.every == 1:
+            self.last["by_module"] = by_module_fn()
+        return self.last
 
 
 class MemoryRecorder:

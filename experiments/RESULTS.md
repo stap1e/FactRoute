@@ -70,8 +70,16 @@ Utilization Failure ← M3 候选失败类型率（`analysis/learning_dynamics.p
 | Reverse Routing | `configs/factroute/reverse.yaml` | Phase 5（同预算反证） |
 | FactRoute (Ours) | `configs/factroute/state_aware.yaml` | Phase 4+（禁止提前） |
 
-## 当前状态（2026-11-24）
+## 当前状态（2026-11-25，独立审查后更新）
 
-Phase 0–2 授权范围已关闭：全部格子保持 `—`。已发生的运行
-（B0 两数据集 2 例冒烟、B1 overfit-16、M1/M3 小规模正确性）按规约第 4
-条不入表，见 docs/smoke_test_report.md 与 docs/go_no_go_report.md。
+Phase 0–2 授权范围已关闭：全部格子保持 `—`。2026-11-24 的冒烟运行
+（B0 两数据集 2 例、B1 overfit-16、M1/M3 小规模）按规约第 4 条不入表，且其中
+M1 的 13.1% 等数字来自**修复前**代码，已被独立审查作废（见
+docs/independent_code_review.md）。2026-11-25 修复后的冒烟（B0 n=2、
+B1 overfit-16、M1 20 研究 19.1%、探针 n=20）同样只是管线证据，不入本表。
+
+列口径更新（不改表结构）：Hallucination 一列填 `positive_unsupported`/
+`unsupported_positive_rate`，Omission 一列填 `positive_omission_rate`
+（阳性口径）；`unsupported_fact_rate`/`omission_rate` 为含否定的旧口径，
+不得映射为幻觉/漏报。任何入表数字必须来自带 git_commit 与
+resolved_config_hash 的 run_meta.json 所指运行。

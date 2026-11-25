@@ -3,11 +3,19 @@
 Three conditionings on the SAME decoder:
   image-only / predicted-fact-conditioned / oracle-fact-conditioned,
 plus a same-format predicted-fact control so prompt-format gains are not
-misread as evidence-expression ability. Oracle facts are DIAGNOSTIC ONLY —
-never reported as a deployable method and never fed from test labels into
-training (asserted here by requiring callers to pass the split explicitly).
+misread as evidence-expression ability.
+
+Oracle facts come from the REFERENCE labels of the study, so they are
+DIAGNOSTIC ONLY: never a deployable method, never a training input, and every
+result carries `diagnostic_only=True`. `assert_diagnostic_only` REFUSES the
+test split unless the caller passes `allow_test_diagnostic=True` explicitly
+(v1 only returned a warning dict that callers could ignore — review MJ-16).
 """
-from ..data.pair_builder import SUBJECTS
+from .. import constants as C
+from ..data.claim_text import SUBJECTS
+
+_POLARITY_WORD = {"positive": C.POLARITY_PRESENT, "negative": C.POLARITY_ABSENT,
+                  "uncertain": C.POLARITY_UNCERTAIN}
 
 
 def fact_prompt(facts, source="oracle"):
@@ -17,22 +25,30 @@ def fact_prompt(facts, source="oracle"):
             + "\nWrite the findings section using ONLY these facts.")
 
 
+def oracle_facts(entry):
+    """(condition, polarity) from the stored labels; -1.0 stays UNCERTAIN."""
+    out = []
+    for cond, v in entry.labels.items():
+        state = C.label_state(v)
+        if state is not None and cond in SUBJECTS and cond != "no_finding":
+            out.append((cond, _POLARITY_WORD[state]))
+    return out
+
+
 def make_conditioning_variants(entry, predicted_facts=None):
-    """Returns the three/four prompt texts for one study."""
-    oracle = [(c, "present" if v == 1.0 else "absent")
-              for c, v in entry.labels.items()
-              if v is not None and c in SUBJECTS and c != "no_finding"]
+    """Returns the prompt texts (or None for image-only) for one study."""
     variants = {"image_only": None,
-                "oracle_fact": fact_prompt(oracle, source="oracle")}
+                "oracle_fact": fact_prompt(oracle_facts(entry), source="oracle")}
     if predicted_facts is not None:
         variants["predicted_fact"] = fact_prompt(predicted_facts, source="predicted")
     return variants
 
 
-def assert_diagnostic_only(split):
-    if split == "test":
-        # allowed: oracle is diagnostic on test too, but MUST be labelled
-        # diagnostic-only in every report (caller's responsibility to log it).
-        return {"warning": "oracle facts on test are diagnostic-only; do not "
-                           "report as a method result"}
-    return {}
+def assert_diagnostic_only(split, allow_test_diagnostic=False):
+    """Guard: oracle facts on the test split need an explicit opt-in."""
+    if split == "test" and not allow_test_diagnostic:
+        raise ValueError(
+            "oracle facts on the test split are diagnostic-only; pass "
+            "allow_test_diagnostic=True and label every output diagnostic_only")
+    return {"diagnostic_only": True, "split": split,
+            "test_used": split == "test"}

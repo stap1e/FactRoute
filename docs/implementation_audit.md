@@ -1,5 +1,9 @@
 # Implementation audit — correctness, gradient propagation, known issues
 
+> **2026-11-25 更正**：本文写作于修复前。独立审查（docs/independent_code_review.md）
+> 发现并修复了 9 个 Critical / 16 个 Major 工程问题；下列小节中已被推翻的结论以
+> [REVIEWED] 标注，以审查文档为准。测试基线 60 → 119 通过。
+
 ## Role A: senior ML engineer review
 
 **MedGemma interface usage (verified, not assumed)**
@@ -27,21 +31,17 @@
   and C (vision LoRA opt-in) implemented, NOT_RUN on the 4B this round.
 
 **Gradient propagation**
-* Unit-level: CE flows only through supervised tokens/rows (tested);
-  fact-head rows with mask=0 receive zero grad (tested).
-* Trainer records `gradient_norm_by_module` per step into
-  `training_log.jsonl`; task-gradient cosine tooling ready for M4.
-
-**Contrastive honesty**
-* `info_nce_loss` refuses to fabricate in-batch negatives: bs<2 or
-  all-forbidden → loss 0.0 + `effective_negative_count=0` + warning;
-  gradient accumulation is explicitly NOT counted as negative enlargement;
-  multi-positive + same-study forbid masks supported and tested.
+* [REVIEWED] v1 的 fact/align 损失经 no_grad 特征提取，backbone 梯度恒为 0；
+  MultitaskTrainer 在任何配置下完成不了一次优化器步。现 `projected_features`
+  带梯度、trainer 拒绝 Setting A 下的 fact/align 任务与 batch<2 的 align
+  loader；梯度累积按 micro 批均值正确平均（单测逐张量验证）。CE 只流经被监督
+  token/行（tested）；trainer 在 zero_grad **之前**记录每步总梯度范数与分模块
+  范数（v1 全为 `{}`）；任务间余弦用 `torch.autograd.grad` 逐任务计算。
 
 **Checkpointing**
-* Full state (adapter + optimizer + scheduler + RNG[python/numpy/torch/cuda]
-  + step); artifacts verified in the overfit run. **Resume-identity
-  (logits_fingerprint) NOT_RUN on the 4B** — Phase-3 item, command exists.
+* [REVIEWED] v1 `--resume` 崩溃（numpy API）且不恢复权重。现 checkpoint 含
+  adapter+heads+optimizer+scheduler+RNG+数据位置，epoch 样本序=f(seed,epoch)，
+  CPU 中断-恢复与连续运行**逐位一致**，4B 上恢复后 logits 逐位相同（真实执行）。
 
 **Loss normalisation**
 * Report CE: mean over assistant tokens only (explicit shifted CE).
@@ -68,9 +68,10 @@
    full audit runs with B4 in Phase 3.
 6. **Budget fairness**: M4 branch protocol (same checkpoint/pool/updates)
    specified; not yet run.
-7. **Metric availability**: METEOR marked unavailable with the raw java
-   error (in-script flakiness; works standalone) — never approximated.
-   RadGraph/GREEN: not integrated → unavailable.
+7. **Metric availability**: [REVIEWED] METEOR "偶发失败"的根因是原始文本里的
+   换行（MIMIC 146,956/148,832 份报告含换行）+ 未分词——现 NLG 指标先 PTB 分词
+   并带超时/子进程清理，B0 冒烟中 METEOR 正常出分。RadGraph/GREEN：未接入 →
+   unavailable（如实标注）。
 
 ## Known bugs fixed this round
 

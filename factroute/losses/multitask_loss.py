@@ -2,16 +2,22 @@
 
 Each task loss is already mean-normalised over ITS supervised samples (the
 per-task n is recorded); lambda weights come from config. The report-language
-loss is ALWAYS kept so fluency supervision survives (spec §14.4 requirement).
-A global weight multiplied onto an undecomposed loss is NOT fact routing —
-routing belongs to factroute/routing (PLANNED, Phase 4 gate).
+loss is ALWAYS kept with a POSITIVE weight so fluency supervision survives
+(spec §14.4 requirement). A global weight multiplied onto an undecomposed loss
+is NOT fact routing — routing belongs to factroute/routing (PLANNED, Phase 4
+gate).
 """
-import torch
 
 
 def multitask_loss(task_losses, weights):
     """task_losses: dict task -> (loss tensor, n_samples);
     weights: dict task -> lambda. Returns (total, per-task report dict)."""
+    if "report" not in task_losses or task_losses["report"][0] is None:
+        raise ValueError("multitask_loss needs a report loss (language fluency)")
+    lam_report = float(weights.get("report", 0.0))
+    if not lam_report > 0:
+        raise ValueError("the report loss must keep a positive weight "
+                         f"(got lambda_report={lam_report})")
     report = {}
     total = None
     for task, (loss, n) in task_losses.items():
@@ -23,6 +29,4 @@ def multitask_loss(task_losses, weights):
         total = contrib if total is None else total + contrib
     if total is None:
         raise ValueError("multitask_loss received no losses")
-    if "report" not in task_losses:
-        raise ValueError("report loss must always be present (language fluency)")
     return total, report

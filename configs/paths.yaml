@@ -1,8 +1,16 @@
 # Machine-specific paths — the ONLY file that needs editing when moving hosts.
 # Nothing else in the repo may hardcode host paths.
+#
+# Relative values resolve against the repository root; absolute values are used
+# as-is. Everything this repo WRITES goes to the large /data disk: / is full
+# (~4 GB free), so weights, checkpoints, caches, metrics and figures must not
+# land under /home.
 paths:
   medgemma_dir: /data/lhy_data/models/medgemma-1.5-4b-it
   ckpt_zoo_dir: /data/lhy_data/rg/checkpoints       # stanford/chexbert/chexbert.pth
   mimic_root: /data/lhy_data/rg/mimic_cxr_chen      # annotation.json + mimic_cxr_jpg/
   iu_root: /data/lhy_data/rg/iu_x-ray_chen          # annotation.json + images/
-  outputs_root: outputs
+  # outputs of this repo (written):
+  outputs_root: /data/lhy_data/FactRoute/outputs    # run dirs, weights, metrics, probes, logs
+  figures_root: /data/lhy_data/FactRoute/figures    # experiment figures
+  processed_root: data/processed                    # derived manifests (small, fixed size)

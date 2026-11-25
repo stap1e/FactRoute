@@ -1,37 +1,42 @@
-"""Learning state (spec §14.1): p(s | i, f) as a DISTRIBUTION over
-{acquisition, utilization, expression, unclassified} + diagnostics.
+"""Learning state (spec §14.1): p(s | i, f) as a DISTRIBUTION over the
+candidate categories of analysis.learning_dynamics (acquisition, utilization,
+expression, language_shortcut_or_probe_limit, success, unclassified) plus
+diagnostics.
 
 Prohibited: a single generation confidence as the state. The distribution
-comes from out-of-fold probe + report judgements (M3 instruments)."""
+comes from out-of-fold probe + report judgements (M3 instruments).
+
+v1 counted "probe ok AND report ok" as an EXPRESSION failure (review MJ-03);
+this module now shares the single typing in learning_dynamics. Without the
+optional `judgement_correct` instrument the "expression" category cannot be
+separated: that mass stays in "utilization" and the result is flagged with
+`expression_resolved=False`.
+"""
+from ..analysis.learning_dynamics import CATEGORIES, candidate_type
 
 
 def learning_state_distribution(probe_correct, report_correct, label_reliable,
-                                prior=(0.25, 0.25, 0.25, 0.25), alpha=1.0):
+                                judgement_correct=None, prior=None, alpha=1.0):
     """Bayesian-smoothed categorical over candidate states from K judgements.
 
-    probe_correct/report_correct: lists of bool (one per repeated judgement);
-    label_reliable: bool — unreliable labels yield the unclassified mass.
+    probe_correct/report_correct/judgement_correct: lists of bool (one per
+    repeated judgement); label_reliable: bool — unreliable labels put all mass
+    on "unclassified". `alpha` is the total prior pseudo-count (uniform over
+    categories unless `prior` gives a dict).
     """
-    import math
+    if not len(probe_correct) == len(report_correct):
+        raise ValueError("probe_correct and report_correct must be aligned")
+    if judgement_correct is not None and len(judgement_correct) != len(probe_correct):
+        raise ValueError("judgement_correct must be aligned with probe_correct")
+    resolved = judgement_correct is not None
     if not label_reliable:
-        cats = {"acquisition": 0.0, "utilization": 0.0, "expression": 0.0,
-                "unclassified": 1.0}
-        return cats
+        return {k: (1.0 if k == "unclassified" else 0.0) for k in CATEGORIES} | \
+            {"expression_resolved": resolved}
+    counts = {k: 0 for k in CATEGORIES}
+    for i, (pc, rc) in enumerate(zip(probe_correct, report_correct)):
+        jc = None if judgement_correct is None else judgement_correct[i]
+        counts[candidate_type(bool(pc), bool(rc), None if jc is None else bool(jc))] += 1
     n = len(probe_correct)
-    counts = {"acquisition": 0, "utilization": 0, "expression": 0}
-    for pc, rc in zip(probe_correct, report_correct):
-        if pc and rc:
-            counts["expression"] += 1    # probe ok but report wrong -> expression
-        elif pc and not rc:
-            counts["utilization"] += 1
-        elif not pc and not rc:
-            counts["acquisition"] += 1
-        # probe wrong + report right -> shortcut bucket folded into unclassified
-    uncls = max(0, n - sum(counts.values()))
-    post = {}
-    keys = ["acquisition", "utilization", "expression", "unclassified"]
-    obs = [counts["acquisition"], counts["utilization"], counts["expression"], uncls]
-    _ = math
-    for k, c, p0 in zip(keys, obs, prior):
-        post[k] = (c + alpha * p0) / (n + alpha)
-    return post
+    p0 = prior or {k: 1.0 / len(CATEGORIES) for k in CATEGORIES}
+    post = {k: (counts[k] + alpha * p0[k]) / (n + alpha) for k in CATEGORIES}
+    return post | {"expression_resolved": resolved, "n_judgements": n}

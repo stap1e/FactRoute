@@ -20,20 +20,28 @@ chexbert_tool.py`) is third-party code copied unchanged (provenance header).
 ```
 Chen-format annotation.json (MIMIC / IU, official splits, CheXpert labels)
   -> factroute.data.{mimic_cxr, iu_xray}.load_source      [ManifestEntry]
-  -> manifests.write_manifests  data/processed/<ds>/{train,val,test}.jsonl
-                                 + split_audit.json + dataset_statistics.json
+  -> manifests.write_manifests  <processed_root>/<ds>/{train,val,test}.jsonl
+                                 + split_audit.json + dataset_statistics.json + manifest.sha1
   -> pair_builder.build_instances   task instances (4 task types)
   -> TaskDataset -> TaskCollator    chat-template SFT batches + loss masks
+                                    + token_type_ids (Gemma3 image attention)
   -> MedGemmaBackbone (7 spec §7 interfaces)
   -> losses.{report, fact, alignment, verification, multitask}
-  -> training.Trainer / MultitaskTrainer (+ checkpoint resume)
-  -> evaluation.{nlg, clinical, fact, bootstrap} -> outputs/<...>/final_metrics.json
+  -> training.Trainer / MultitaskTrainer (+ checkpoint resume, bit-exact)
+  -> evaluation.{nlg (PTB-tokenised), fact, fact_prediction, clinical, fairness,
+                  bootstrap} -> <outputs_root>/<dataset>/<method>/<seed>/<run_id>/
 ```
 
-Side branches: `fact_extractor` (stored-label + rule-report facts with
-provenance+cache) -> `evidence_annotation` (rule table) -> M1 statistics;
-`analysis.*` (image/oracle interventions, gradient analysis, learning
-dynamics); `routing.*` (PLANNED stubs + counting).
+Side branches: `fact_extractor` (stored-label + rule-report facts with a
+provenance-validated cache) -> `evidence_annotation` (rule table) -> M1
+statistics; `verification_candidates` + `claim_text` (three-verdict-class
+candidate construction for §9.4); `analysis.*` (image/oracle interventions,
+per-task gradient cosine, learning dynamics); `routing.*` (trivial routers +
+study-cluster-bootstrapped H3 gate; trainable router absent by design).
+
+Outputs live under `outputs_root` / `figures_root` from configs/paths.yaml —
+on this host `/data/lhy_data/FactRoute/` (the system disk is full). Nothing
+writes weights, caches or figures under `/home` anymore.
 
 ## Verified backbone behaviour (transformers 5.8.0, local weights)
 
@@ -52,27 +60,44 @@ dynamics); `routing.*` (PLANNED stubs + counting).
 * Constrained readouts (`predict_fact` / `verify_fact`): one forward, softmax
   over the FIRST token id of each option word.
 
-## Label masking (the correctness-critical piece)
+## Label masking & image attention (the correctness-critical pieces)
 
 `factroute/data/collator.py::build_labels` requires the prompt-only encoding
 to be a VERBATIM prefix of the full encoding; any drift raises instead of
-mis-masking. `TaskCollator` right-pads SFT batches; generation left-pads.
+mis-masking. `TaskCollator` right-pads SFT batches and **carries
+`token_type_ids`**: Gemma3 only applies its bidirectional in-image attention
+when they are passed (transformers 5.8.0), so dropping them silently trained
+with a causal image block while generating with the bidirectional one
+(independent review CR-01: max |logit diff| 5.3 on assistant tokens; after the
+fix the two paths are bit-identical). Truncation keeps the `<end_of_turn>`
+tail so long samples still learn to stop. Generation left-pads.
+
+Resume: checkpoints store adapter (+ heads) + optimizer + scheduler + RNG +
+data position; epoch sample order is f(seed, epoch), so a resumed run is
+bit-identical to an uninterrupted one (tested on CPU with dropout; on the 4B
+via logits identity).
 
 ## Known protocol facts
 
-* The source manifests are STUDY-level with exactly ONE image per study
-  (frontal-representative benchmark format; 148,832 MIMIC studies: 145,471 /
-  1,151 / 2,210, patient-disjoint — re-verified at build time). The
-  multi-image interface (`image_paths` list, per-image placeholders) is
-  implemented but this data source supplies n=1 per study.
+* MIMIC studies carry exactly ONE image (frontal-representative format;
+  148,832 studies: 145,471/1,151/2,210, patient-disjoint — re-verified at
+  build time). **IU X-Ray studies carry TWO images (frontal+lateral;
+  {2: 2,955})**; probes pool a study's images.
 * Clinical context fields are EMPTY in this source; the main protocol is
   `findings-only from current image(s)`, so `clinical_context`-required
   evidence is marked `unavailable` (never silently dropped).
+* Stored labels are {1.0, 0.0, -1.0, None} — see data_protocol for semantics;
+  `-1.0` (uncertain) is a first-class class, never folded into negative.
 
 ## What is NOT here (by design)
 
-* Trainable/state-aware router (Phase 4; H3 gate first).
+* Trainable/state-aware router (Phase 4; H3 gate first — and the gate now
+  needs study-cluster bootstrap evidence, not point estimates).
 * Verify-head inside the training graph (Phase 3; `MultitaskTrainer` raises
   with an explicit message).
+* B2/B3/B5 run paths: `scripts/train.py` refuses `tasks:` configs, and
+  `MultitaskTrainer` refuses fact/align under LoRA setting A (their loss
+  cannot reach the report model) and align loaders with batch < 2. These need
+  the design decisions listed in docs/independent_code_review.md §7.
 * Grounding metrics (project uses no spatial annotations).
 * Full-dataset training runs (Phase 3+ with user approval).

@@ -30,6 +30,7 @@ class ManifestEntry:
     clinical_context: Dict[str, str] = field(default_factory=lambda: {
         "indication": "", "history": "", "technique": "", "comparison": ""})
     report: Dict[str, str] = field(default_factory=lambda: {"findings": "", "impression": ""})
+    # cond -> 1.0 positive | 0.0 negative-or-blank | -1.0 uncertain | None unknown
     labels: Dict[str, Optional[float]] = field(default_factory=dict)
     metadata: Dict = field(default_factory=dict)
 
@@ -41,6 +42,11 @@ class ManifestEntry:
         unknown = set(self.labels) - set(C.CONDITIONS)
         if unknown:
             raise ValueError(f"study {self.study_id}: unknown conditions {sorted(unknown)}")
+        for cond, v in self.labels.items():
+            try:
+                C.label_state(v)              # domain: {1.0, 0.0, -1.0, None}
+            except ValueError as err:
+                raise ValueError(f"study {self.study_id}: label {cond}={v!r}: {err}") from None
 
     def to_dict(self):
         return asdict(self)

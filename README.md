@@ -14,10 +14,13 @@ conda activate rg            # host env — verified: torch 2.11.0+cu126,
                              # transformers 5.8.0, peft 0.19.1
 cd /home/hongyu/FactRoute
 pip install -e .            # or: pip install -r requirements.txt
-python scripts/check_env.py # verifies weights/datasets/checkpoints; rc!=0 if missing
+python scripts/check_env.py # verifies weights/datasets/checkpoints AND that
+                             # outputs_root is a big non-system disk; rc!=0 if missing
 ```
 
-Machine-specific paths live only in `configs/paths.yaml`.
+Machine-specific paths live only in `configs/paths.yaml`. **All outputs
+(weights, checkpoints, caches, metrics, figures) go to `/data/lhy_data/FactRoute/`
+via `outputs_root` / `figures_root` — the system disk is full.**
 
 ## Data preparation
 
@@ -42,24 +45,38 @@ CUDA_VISIBLE_DEVICES=7 python scripts/train.py -c configs/baselines/b1_report_sf
 # full B1 (Phase 3, user approval): drop --overfit; resume with --resume <ckpt_dir>
 
 # B6 language-prior ceiling / B7 fact-only QA SFT: same entry, different -c
+# B7 evaluation (judgement-level metrics, constrained YES/NO/UNCERTAIN readout):
+CUDA_VISIBLE_DEVICES=<free> python scripts/evaluate.py -c configs/baselines/b7_fact_only.yaml \
+    --split test --max-samples 20
 ```
+
+B2–B5 configs are CONFIG ONLY until the design decisions in
+`docs/independent_code_review.md` §7 are made; `scripts/train.py` refuses them
+loudly instead of silently training plain report-SFT.
 
 ## Probes & motivation experiments
 
 ```bash
-python scripts/run_motivation.py m3-features -g 3 --dataset mimic_cxr --limit 60
-python scripts/train_probe.py --features outputs/probes/features_mimic_cxr.npz \
-    --condition pleural_effusion --layer projected
+python scripts/run_motivation.py m3-features -g 3 --dataset mimic_cxr --limit 2000
+python scripts/train_probe.py --condition pleural_effusion --layer projected
 python scripts/build_result_tables.py && python scripts/plot_results.py
 ```
+
+Probes report accuracy AND balanced accuracy / majority-class baseline /
+ROC-AUC, with PATIENT-grouped out-of-fold predictions on train (MIMIC has
+25,326 multi-study patients). M1 numbers carry the rule-parser validity caveat
+(P=0.56 / R=0.49 vs the stored labeler for positive mentions).
 
 ## Tests
 
 ```bash
-python -m pytest -m "not gpu and not real_tokenizer"   # fast CPU suite
+python -m pytest -m "not gpu and not real_tokenizer"   # CPU suite (117)
 python -m pytest -m real_tokenizer                      # chat-template contract
-CUDA_VISIBLE_DEVICES=3 python -m pytest -m gpu          # 4B forward + LoRA roundtrip
+CUDA_VISIBLE_DEVICES=<free> python -m pytest -m gpu     # 4B forward + LoRA roundtrip
 ```
+
+`-g N` and `--gpu N` both pin one card before torch is imported; pick a FREE
+card (`nvidia-smi --query-gpu=index,memory.used --format=csv,noheader`).
 
 ## Layout
 

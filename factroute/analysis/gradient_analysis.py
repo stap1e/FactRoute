@@ -1,40 +1,51 @@
-"""Gradient analysis (spec §13 outputs): per-module grad norms and pairwise
-cosine similarity between task gradients (conflict detection for H3/H4)."""
+"""Gradient analysis (spec §13 outputs): per-parameter grad norms and pairwise
+cosine similarity between TASK gradients (conflict detection for H3/H4).
+
+A parameter carries ONE `.grad`, so per-task gradients of tasks that share
+parameters must be obtained with `torch.autograd.grad` per task. v1's
+`task_gradient_cosine(model, param_lists)` read `.grad` for every task, i.e.
+compared each task with the accumulated total (review MJ-08).
+"""
 import torch
 
 
-@torch.no_grad()
-def _flatten_grads(model, params):
-    vecs = []
-    for p in params:
-        vecs.append(p.grad.detach().float().flatten() if p.grad is not None
-                    else torch.zeros(p.numel(), device=next(iter(
-                        [q.device for q in params if q.grad is not None] or
-                        [torch.device("cpu")])))
-        )
-    if not vecs:
-        return None
-    return torch.cat(vecs)
+def task_gradients(losses, params, retain_graph=False):
+    """losses: {task: scalar tensor on a live graph}; params: list of tensors.
+
+    -> {task: 1-D float32 tensor}, the flattened gradient of that task's loss
+    w.r.t. `params` (zeros where a parameter is unused by the task).
+    """
+    if not losses or not params:
+        raise ValueError("task_gradients needs at least one loss and one parameter")
+    vecs = {}
+    items = list(losses.items())
+    for i, (task, loss) in enumerate(items):
+        grads = torch.autograd.grad(loss, params, retain_graph=retain_graph or i < len(items) - 1,
+                                    allow_unused=True)
+        vecs[task] = torch.cat([(g if g is not None else torch.zeros_like(p)).detach().float().reshape(-1)
+                                for g, p in zip(grads, params)])
+    return vecs
 
 
-def task_gradient_cosine(model, param_lists):
-    """param_lists: {task: [params]} — gradients must ALREADY be accumulated
-    per task (run backward separately). Returns pairwise cosine dict."""
-    vecs = {t: _flatten_grads(model, ps) for t, ps in param_lists.items()}
+def gradient_cosine(vecs):
+    """Pairwise cosine between flat per-task gradient vectors -> {"a|b": cos}."""
     out = {}
-    tasks = [t for t, v in vecs.items() if v is not None]
+    tasks = list(vecs)
     for i, a in enumerate(tasks):
         for b in tasks[i + 1:]:
-            va, vb = vecs[a], vecs[b]
-            cos = float(torch.nn.functional.cosine_similarity(
-                va, vb, dim=0)) if va.numel() == vb.numel() else float("nan")
-            out[f"{a}|{b}"] = round(cos, 5)
+            va, vb = vecs[a][None], vecs[b][None]
+            out[f"{a}|{b}"] = round(float(torch.nn.functional.cosine_similarity(va, vb, dim=1)), 5)
     return out
+
+
+def task_gradient_cosine(losses, params):
+    """losses: {task: scalar loss tensor} on a live graph -> pairwise cosine dict."""
+    return gradient_cosine(task_gradients(losses, params, retain_graph=False))
 
 
 def gradient_norms(model):
     out = {}
     for n, p in model.named_parameters():
         if p.grad is not None:
-            out[n] = round(float(p.grad.norm()), 6)
+            out[n] = round(float(p.grad.float().norm()), 6)
     return out

@@ -59,6 +59,22 @@ CUDA_VISIBLE_DEVICES=<free> python scripts/run_motivation.py m3-features --limit
 
 ## Decision
 
-**Engineering: GO** for Phase 3 (with the user's budget approval).
-**Science: NO-GO claims so far** — nothing above is research evidence; the
-H3 gate (`matrix_has_stable_differences`) blocks FactRoute routing until M4.
+**2026-11-25（独立审查后）：CONDITIONAL GO（工程，有明确限制）**
+* 可执行：M1 全量（附解析器效度声明）、M3 正确性/小规模运行、B1 report-SFT
+  （含中断恢复）、B0/B6/B7 评测（B7 已有判决级评测入口）。
+* 不可执行：B2/B3/B5（等待设计决策，见 independent_code_review.md §7；trainer
+  会显式拒绝而非静默降级）、M2（驱动未实现）、M4（需按功效分析重定样本量：
+  2 臂检出 repair-rate 差 0.10 约 ~2,000 事实/格）、Phase-4 路由（H3 门控未
+  通过；新门控下点估计永不放行）。
+* 测试基线：119 passed / 0 failed（CPU 117 + real_tokenizer 1 + gpu 1），
+  含 59 个针对审查缺陷的回归测试；4B 真机复验见审查文档 §8.2。
+
+**Science: NO-GO claims so far** — nothing above is research evidence; H1–H4
+remain OPEN. The H3 gate (`matrix_has_stable_differences`, now
+cluster-bootstrapped) blocks FactRoute routing until M4.
+
+---
+
+（以下为 2026-11-24 修复前的原始评估，保留作历史记录；其中 "resume DONE"、
+"gradient_norm_by_module per step"、"METEOR flakiness" 等结论已被独立审查推翻，
+见 docs/independent_code_review.md。）

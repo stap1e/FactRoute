@@ -7,7 +7,6 @@ co-occurring labels. Metrics per variant: fact-change rate and
 CORRECT-change rate (output changing is not understanding).
 """
 import numpy as np
-import torch
 from PIL import Image
 
 

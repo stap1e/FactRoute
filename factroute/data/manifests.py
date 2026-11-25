@@ -10,6 +10,7 @@ import json
 import os
 from collections import Counter, defaultdict
 
+from .. import constants as C
 from .schemas import ManifestEntry
 
 LABEL_KEY_MAP = {
@@ -30,20 +31,31 @@ LABEL_KEY_MAP = {
 }
 
 
-def load_chen_annotation(annotation_path, image_root, dataset_name):
-    """Chen-format annotation.json -> list[ManifestEntry]. NaN labels -> None."""
-    import math
+def normalize_label(v):
+    """Source label -> one of {1.0, 0.0, -1.0, None}.
 
+    -1.0 (uncertain) is kept as its own value: v1 passed it through and every
+    consumer then fell into an `else: negative` branch (review CR-03).
+    """
+    state = C.label_state(v)                 # raises on unexpected values
+    if state is None:
+        return None
+    return float(v)
+
+
+def load_chen_annotation(annotation_path, image_root, dataset_name):
+    """Chen-format annotation.json -> list[ManifestEntry].
+
+    Labels are stored as {1.0, 0.0, -1.0, None}; see factroute.constants for the
+    verified semantics (the source has no NaN cells).
+    """
     with open(annotation_path) as f:
         raw = json.load(f)
     entries = []
     for split, rows in raw.items():
         for r in rows:
-            labels = {}
-            for src, dst in LABEL_KEY_MAP.items():
-                v = r.get(src)
-                labels[dst] = None if v is None or (isinstance(v, float) and math.isnan(v)) \
-                    else float(v)
+            labels = {dst: normalize_label(r.get(src))
+                      for src, dst in LABEL_KEY_MAP.items()}
             entries.append(ManifestEntry(
                 dataset=dataset_name,
                 patient_id=str(r.get("subject_id", r["id"].split("_")[0])),
@@ -79,7 +91,8 @@ def write_manifests(entries, out_dir):
     with open(os.path.join(out_dir, "manifest.sha1"), "w") as f:
         h = hashlib.sha1()
         for split in sorted(paths):
-            h.update(open(paths[split], "rb").read())
+            with open(paths[split], "rb") as part:
+                h.update(part.read())
         f.write(h.hexdigest() + "\n")
     return paths, audit, stats
 
@@ -128,12 +141,10 @@ def dataset_statistics(entries):
                 empty_findings += 1
             rep_len.append(len(e.report["findings"].split()))
             for c, v in e.labels.items():
-                if v is None:
-                    lab[f"{c}:blank"] += 1
-                else:
-                    lab[f"{c}:{int(v)}"] += 1
-                    if v == 1.0:
-                        pos[c] += 1
+                state = C.label_state(v) or "blank"
+                lab[f"{c}:{state}"] += 1
+                if v == C.LABEL_POSITIVE:
+                    pos[c] += 1
             if not e.image_paths:
                 missing_images += 1
         stats[split] = {

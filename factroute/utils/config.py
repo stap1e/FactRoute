@@ -1,12 +1,16 @@
 """Config loading: YAML files with `inherit_base` chaining + paths.yaml lookup.
 
 Contract: configs are plain dicts; machine-specific absolute paths come only
-from configs/paths.yaml and are reached through path KEYS (e.g. "medgemma_dir"),
-never inline strings. `load_config(path)` resolves the `inherit_base` chain
-(child overrides parent), and `resolve_paths(cfg)` injects a "resolved" dict.
+from configs/paths.yaml and are reached through path KEYS (e.g. "medgemma_dir",
+"outputs_root"), never inline strings. `load_config(path)` resolves the
+`inherit_base` chain (child overrides parent), and `resolve_paths(cfg)` injects
+a "resolved" dict. Scripts never build `outputs/...` or `data/processed/...`
+strings themselves: they call output_dir / figures_dir / processed_dir, so
+moving the output disk is a one-line change in paths.yaml.
 """
 import copy
 import os
+import shutil
 
 import yaml
 
@@ -51,20 +55,57 @@ def resolve_paths(cfg, repo_root=None):
     return cfg
 
 
-def path_for(cfg, key):
-    """Absolute host path for a key declared in configs/paths.yaml."""
+def path_for(cfg, key, default=None):
+    """Absolute host path for a key declared in configs/paths.yaml.
+
+    Relative values resolve against the repository root, absolute values are
+    used as-is. `default` applies when the key is absent from paths.yaml
+    (keeps the repo usable on a host whose paths.yaml predates a key)."""
     if "resolved_paths" not in cfg:
         resolve_paths(cfg)
-    if key not in cfg["resolved_paths"]:
+    value = cfg["resolved_paths"].get(key, default)
+    if value is None:
         raise KeyError(f"path key '{key}' missing from configs/paths.yaml")
-    return cfg["resolved_paths"][key]
+    if not os.path.isabs(value):
+        value = os.path.join(cfg.get("repo_root", REPO_ROOT), value)
+    return value
+
+
+def output_root(cfg):
+    """Where this repo writes its run directories (paths.yaml: outputs_root).
+
+    On this host it is on the large /data disk: / is nearly full, so weights,
+    checkpoints, caches and metrics must never land under the repo by default.
+    """
+    return path_for(cfg, "outputs_root", default="outputs")
 
 
 def output_dir(cfg, *parts):
-    """outputs_root from paths.yaml + subpaths, created on demand."""
-    root = path_for(cfg, "outputs_root")
-    if not os.path.isabs(root):
-        root = os.path.join(cfg.get("repo_root", REPO_ROOT), root)
-    out = os.path.join(root, *parts)
+    """outputs_root + subpaths, created on demand."""
+    out = os.path.join(output_root(cfg), *parts)
     os.makedirs(out, exist_ok=True)
     return out
+
+
+def figures_dir(cfg, *parts):
+    """Experiment figures root (paths.yaml: figures_root), created on demand."""
+    out = os.path.join(path_for(cfg, "figures_root",
+                                default=os.path.join(output_root(cfg), "figures")), *parts)
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
+def processed_dir(cfg, dataset=None):
+    """Derived manifests (paths.yaml: processed_root) [+ <dataset>]."""
+    root = path_for(cfg, "processed_root", default="data/processed")
+    out = os.path.join(root, dataset) if dataset else root
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
+def disk_free_gb(path):
+    """Free space (GiB) on the filesystem holding `path` (created if needed)."""
+    parent = os.path.abspath(path)
+    while not os.path.exists(parent):
+        parent = os.path.dirname(parent)
+    return shutil.disk_usage(parent).free / 2 ** 30
