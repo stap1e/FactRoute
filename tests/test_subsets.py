@@ -1,5 +1,7 @@
 """Deterministic patient-aware subsets: whole patients only, exact target,
 hash-verified manifest files, and an audit that never touches model output."""
+import json
+
 import pytest
 
 from conftest import make_entry
@@ -114,3 +116,16 @@ def test_cluster_bootstrap_reports_studies_per_patient_the_right_way_round():
     # 2 studies/patient vs 66/31 in the population: that value lies outside [2, 2]
     assert cmp["per_statistic"]["studies_per_patient"]["full"] == round(66 / 31, 3) == 2.129
     assert cmp["per_statistic"]["studies_per_patient"]["full_inside_subset_ci95"] is False
+
+
+def test_refresh_meta_never_touches_the_manifest_body(tmp_path):
+    path = str(tmp_path / "m.jsonl")
+    rows = [{"rank": 0, "study_id": "s1", "patient_id": "p1", "split": "train", "n_images": 1,
+             "views": ["PA"], "findings_words": 3}]
+    sha = SB.write_manifest(path, rows, {"name": "x"})
+    before = open(path, "rb").read()
+    assert SB.refresh_meta(path, sha, {"name": "x", "mode": "refresh"}) == sha
+    assert open(path, "rb").read() == before
+    assert json.load(open(path + ".meta.json"))["mode"] == "refresh"
+    with pytest.raises(ValueError, match="does not hash"):
+        SB.refresh_meta(path, "0" * 64, {"name": "x"})

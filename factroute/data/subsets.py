@@ -140,18 +140,36 @@ def manifest_rows(entries, sel):
     return out
 
 
+def _manifest_body(rows):
+    return "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in rows)
+
+
+def _write_meta(path, sha, meta, n_rows):
+    full = {**meta, "manifest_file": os.path.basename(path), "manifest_sha256": sha,
+            "n_rows": n_rows, "row_fields": list(MANIFEST_FIELDS),
+            "created": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")}
+    with open(path + ".meta.json", "w") as f:
+        json.dump(full, f, indent=1, sort_keys=True)
+
+
 def write_manifest(path, rows, meta):
     """JSONL manifest (canonical rows) + `<path>.meta.json` with its SHA-256."""
-    body = "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in rows)
+    body = _manifest_body(rows)
     sha = hashlib.sha256(body.encode()).hexdigest()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         f.write(body)
-    full = {**meta, "manifest_file": os.path.basename(path), "manifest_sha256": sha,
-            "n_rows": len(rows), "row_fields": list(MANIFEST_FIELDS),
-            "created": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")}
-    with open(path + ".meta.json", "w") as f:
-        json.dump(full, f, indent=1, sort_keys=True)
+    _write_meta(path, sha, meta, len(rows))
+    return sha
+
+
+def refresh_meta(path, sha, meta):
+    """Rewrite ONLY the sidecar of an existing manifest whose body hashes to `sha`
+    (the manifest bytes are read, never written)."""
+    if hashlib.sha256(open(path, "rb").read()).hexdigest() != sha:
+        raise ValueError(f"{path}: body does not hash to {sha}")
+    n_rows = sum(1 for line in open(path) if line.strip())
+    _write_meta(path, sha, meta, n_rows)
     return sha
 
 
@@ -331,4 +349,4 @@ def compare_populations(full_entries, subset_entries, n_boot=200, seed=2026):
 
 
 __all__ = ["MANIFEST_FIELDS", "eligibility", "patient_key", "select", "select_entries", "manifest_rows",
-           "write_manifest", "read_manifest", "audit_stats", "cluster_bootstrap", "compare_populations"]
+           "write_manifest", "refresh_meta", "read_manifest", "audit_stats", "cluster_bootstrap", "compare_populations"]

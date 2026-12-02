@@ -66,21 +66,10 @@ def main():
     print(f"[subset] {args.dataset}/{args.split}: {len(entries)} studies loaded in {time.time() - t0:.1f}s")
     sel = SB.select_entries(entries, args.target, seed=args.seed)
     chosen = [e for e in entries if e.study_id in set(sel["studies"])]
+    new_rows = SB.manifest_rows(chosen, sel)
     out_dir = output_dir(cfg, "phase3a", "manifests")
     path = os.path.join(out_dir, f"{args.name}.jsonl")
-    if os.path.exists(path) and not args.audit_only:
-        raise SystemExit(f"{path} exists: a frozen subset is never overwritten (choose another --name)")
-    if args.audit_only:
-        rows, sha = SB.read_manifest(path)                     # verifies the hash + sidecar
-        if len(rows) != args.target:
-            raise SystemExit(f"{path} holds {len(rows)} studies, --target says {args.target}")
-        want = {r["study_id"] for r in rows}
-        chosen = [e for e in entries if e.study_id in want]
-        if parent:
-            outside = want - {e.study_id for e in entries}
-            if outside:
-                raise SystemExit(f"{len(outside)} studies of the manifest are outside the parent subset")
-    sha = SB.write_manifest(path, SB.manifest_rows(chosen, sel), {
+    meta = {
         "label": "PILOT_ONLY", "name": args.name, "dataset": args.dataset, "split": args.split,
         "seed": args.seed, "target": args.target, "algorithm": sel["algorithm"],
         "n_patients": len(sel["patients"]), "n_studies": len(sel["studies"]),
@@ -93,8 +82,21 @@ def main():
             "n_studies": len(full_entries), "eligible_studies": sel["n_eligible_studies"]},
         "parent_subset": parent,
         **run_identity(f"configs/datasets/{args.dataset}.yaml", cfg, cfg["repo_root"]),
-        "script_sha256": _sha256(os.path.abspath(__file__))})
-    print(f"[subset] {args.name}: {len(chosen)} studies from {len(sel['patients'])} patients -> {path}")
+        "script_sha256": _sha256(os.path.abspath(__file__))}
+    if args.audit_only:
+        # the manifest body is never rewritten: the selection is re-run and must reproduce it
+        rows, sha = SB.read_manifest(path)                     # verifies the hash + sidecar
+        if rows != new_rows:
+            raise SystemExit(f"{path}: the selection no longer reproduces the frozen manifest "
+                             "(split manifest, seed, target or algorithm changed?)")
+        print(f"[subset] {args.name}: frozen manifest reproduced ({len(rows)} studies from "
+              f"{len(sel['patients'])} patients); body untouched, meta and audit refreshed")
+        SB.refresh_meta(path, sha, {**meta, "mode": "audit-only refresh of an unchanged manifest"})
+    else:
+        if os.path.exists(path):
+            raise SystemExit(f"{path} exists: a frozen subset is never overwritten (choose another --name)")
+        sha = SB.write_manifest(path, new_rows, meta)
+        print(f"[subset] {args.name}: {len(chosen)} studies from {len(sel['patients'])} patients -> {path}")
     print(f"[subset] sha256 {sha}")
 
     t1 = time.time()
