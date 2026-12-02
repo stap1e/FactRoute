@@ -148,6 +148,12 @@ def _table(files):
                         "cv_table": [(t["C"], t["cv_balanced_accuracy"]) for t in r["fit"]["table"]],
                         "shuffled_label_auc": r["shuffled_label_probe"]["roc_auc"],
                         "class_prior_auprc": v["class_prior"]["auprc"]})
+            cf = r.get("cross_fitted_threshold") or {}
+            row.update({"cf_threshold": cf.get("threshold"),
+                        "cf_oof_balanced_accuracy": (cf.get("at_threshold") or {}).get("balanced_accuracy"),
+                        "cf_oof_balanced_accuracy_at_0.5": (cf.get("at_0.5") or {}).get("balanced_accuracy"),
+                        "cf_val_balanced_accuracy": (cf.get("val") or {}).get("balanced_accuracy"),
+                        "cf_val_macro_f1": (cf.get("val") or {}).get("macro_f1")})
         rows.append(row)
     return rows
 
@@ -178,7 +184,11 @@ def fact_states(z, ma, min_auc=0.7):
         probe = LinearProbe(C_=chosen if chosen else 1.0, seed=2026).fit(Xtr, ytr)
         Xv = z[f"projected|{split}"][keep_v]
         pred, p1 = probe.predict(Xv), probe.predict_proba(Xv)[:, 1]
+        # supplementary decision rule: threshold cross-fitted inside the training rows
+        thr, cf = probing.cross_fitted_threshold(Xtr, ytr, gtr, chosen if chosen else 1.0)
+        pred_cf = (p1 >= thr).astype(int) if thr is not None else None
         pm = probing.binary_metrics(yv_e, p1)
+        pm_cf = probing.binary_metrics(yv_e, p1, thr) if thr is not None else None
         reliable = bool(pm["roc_auc"] is not None and pm["roc_auc"] >= min_auc
                         and min(block["n_positive"], block["n_negative"]) >= 10)
         qa, qa_ids = z.get(f"factqa|{obs}|{split}"), z.get(f"ids|factqa|{obs}|{split}")
@@ -187,30 +197,43 @@ def fact_states(z, ma, min_auc=0.7):
             for s, row in zip(qa_ids.tolist(), qa):
                 answer[s] = ("YES", "NO", "UNCERTAIN")[int(np.argmax(row))]
         elig = [s for s, k in zip(ids, keep_v) if k]
-        states, n_decided, n_decided_right = Counter(), 0, 0
+        n_decided = n_decided_right = 0
         for i, s in enumerate(elig):
-            probe_right = bool(pred[i] == yv_e[i])
-            ref = "YES" if yv_e[i] == 1 else "NO"
-            decided = None if s not in answer else (answer[s] == ref)
-            if decided is not None:
+            if s in answer:
                 n_decided += 1
-                n_decided_right += int(decided)
-            if decided is None:
-                states["unknown:instrument_missing:decision"] += 1
-            elif not probe_right:
-                states["unknown:unreliable_probe" if not reliable else
-                       ("acquisition_failure_candidate" if not decided else
-                        "unknown:conflicting_measurements")] += 1
-            elif not decided:
-                states["utilization_failure_candidate"] += 1
-            else:
-                states["decided_and_decodable;expression_UNKNOWN"] += 1
+                n_decided_right += int(answer[s] == ("YES" if yv_e[i] == 1 else "NO"))
+
+        def typed(decisions):
+            """Candidate types under one probe decision rule (fixed 0.5 or cross-fitted)."""
+            c = Counter()
+            for i, s in enumerate(elig):
+                probe_right = bool(decisions[i] == yv_e[i])
+                ref = "YES" if yv_e[i] == 1 else "NO"
+                decided = None if s not in answer else (answer[s] == ref)
+                if decided is None:
+                    c["unknown:instrument_missing:decision"] += 1
+                elif not probe_right:
+                    c["unknown:unreliable_probe" if not reliable else
+                      ("acquisition_failure_candidate" if not decided else
+                       "unknown:conflicting_measurements")] += 1
+                elif not decided:
+                    c["utilization_failure_candidate"] += 1
+                else:
+                    c["decided_and_decodable;expression_UNKNOWN"] += 1
+            return dict(sorted(c.items()))
+
         out[obs] = {**block,
                     "probe": {"feature": "projected", "C": chosen, "val_auc": pm["roc_auc"],
-                              "val_accuracy": pm["accuracy"], "reliable": reliable, "min_auc": min_auc},
+                              "val_accuracy": pm["accuracy"], "val_balanced_accuracy": pm.get("balanced_accuracy"),
+                              "cross_fitted_threshold": thr,
+                              "val_balanced_accuracy_cross_fitted": (pm_cf or {}).get("balanced_accuracy"),
+                              "cross_fitted_info": {k: v for k, v in (cf or {}).items() if k != "val"},
+                              "reliable": reliable, "min_auc": min_auc},
                     "direct_fact_qa": {"n": n_decided, "n_correct": n_decided_right,
                                        "accuracy": round(n_decided_right / n_decided, 4) if n_decided else None},
-                    "states": dict(sorted(states.items()))}
+                    "states": typed(pred),
+                    "states_cross_fitted_threshold": typed(pred_cf) if pred_cf is not None else
+                    {"status": "NOT_AVAILABLE: no cross-fitted threshold"}}
     return out
 
 

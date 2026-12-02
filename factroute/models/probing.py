@@ -149,11 +149,12 @@ def fit_linear_probe(X_tr, y_tr, X_val, y_val, seed=2026, grid=C_GRID, tune_thre
 
 def evaluate(probe, X, y, threshold=0.5):
     X, y = np.asarray(X), np.asarray(y).astype(int)
-    m = binary_metrics(y, probe.predict_proba(X)[:, 1], threshold)
-    conf = probe.predict_proba(X)
+    score = probe.predict_proba(X)[:, 1]
+    m = binary_metrics(y, score, threshold)
+    pred = (score >= threshold).astype(int)                 # the same decision rule as the metrics
     m["confusion_matrix"] = {"order": [0, 1], "counts_true_x_pred": [
-        [int(((y == 0) & (conf.argmax(1) == 0)).sum()), int(((y == 0) & (conf.argmax(1) == 1)).sum())],
-        [int(((y == 1) & (conf.argmax(1) == 0)).sum()), int(((y == 1) & (conf.argmax(1) == 1)).sum())]]}
+        [int(((y == 0) & (pred == 0)).sum()), int(((y == 0) & (pred == 1)).sum())],
+        [int(((y == 1) & (pred == 0)).sum()), int(((y == 1) & (pred == 1)).sum())]]}
     return m
 
 
@@ -230,6 +231,46 @@ def select_C_by_cv(X_tr, y_tr, groups, seed=2026, grid=C_GRID, n_folds=5):
         if score[C_] is not None and (best is None or score[C_] > score[best]):
             best = C_
     return best, table
+
+
+def cross_fitted_threshold(X_tr, y_tr, groups, C, seed=2026, n_folds=5):
+    """Decision threshold chosen INSIDE the training rows (supplementary to the
+    fixed 0.5 of the preregistered protocol): patient-grouped K-fold
+    out-of-fold scores of a probe with regularisation C, threshold = the
+    midpoint between the two adjacent distinct scores that maximises Youden's
+    J (sensitivity + specificity - 1); a plateau of equal J is cut at its middle.
+    Returns (threshold or None, info with the out-of-fold balanced accuracy
+    at 0.5 and at the chosen threshold)."""
+    from sklearn.model_selection import GroupKFold
+    X, y, g = np.asarray(X_tr), np.asarray(y_tr).astype(int), np.asarray(groups)
+    n_folds = max(2, min(int(n_folds), len(np.unique(g))))
+    oof = np.full(len(y), np.nan)
+    for tr, te in GroupKFold(n_splits=n_folds).split(X, y, g):
+        if len(np.unique(y[tr])) < 2:
+            continue
+        oof[te] = LinearProbe(C_=C, seed=seed).fit(X[tr], y[tr]).predict_proba(X[te])[:, 1]
+    m = np.isfinite(oof)
+    if m.sum() == 0 or len(np.unique(y[m])) < 2:
+        return None, {"status": "NOT_AVAILABLE: no out-of-fold scores with both classes"}
+    s, yy = oof[m], y[m]
+    at_half = hard_metrics(yy, (s >= 0.5).astype(int))
+    cand = np.unique(s)
+    if len(cand) < 2:
+        return None, {"status": "NOT_AVAILABLE: all out-of-fold scores are equal", "at_0.5": at_half}
+    th = (cand[:-1] + cand[1:]) / 2                      # predict positive iff score >= threshold
+    order = np.argsort(s, kind="stable")
+    s_sorted, y_sorted = s[order], yy[order]
+    n_pos, n_neg = int((yy == 1).sum()), int((yy == 0).sum())
+    cum_pos = np.concatenate([[0], np.cumsum(y_sorted == 1)])   # cum_pos[k]: positives among the first k
+    k = np.searchsorted(s_sorted, th, side="right")              # 1 <= k <= n - 1: scores <= threshold
+    tp = n_pos - cum_pos[k]
+    fp = (len(s_sorted) - k) - tp
+    j = tp / n_pos + (1.0 - fp / n_neg) - 1.0
+    best = np.flatnonzero(np.isclose(j, j.max()))
+    i = int(best[len(best) // 2])
+    return float(th[i]), {"status": "OK", "n_folds": n_folds, "n_oof": int(m.sum()),
+                          "youden_j": round(float(j[i]), 4), "at_0.5": at_half,
+                          "at_threshold": hard_metrics(yy, (s >= th[i]).astype(int))}
 
 
 def out_of_fold(probe, X_tr, y_tr, groups, C, seed=2026):
@@ -336,6 +377,13 @@ def probe_report(X_tr, y_tr, X_val, y_val, X_te, y_te, groups_tr=None, seed=2026
         X, y = parts[s]
         out[s] = ({"probe": evaluate(probe, X, y, info["threshold"]), **baselines(y_tr, y)}
                   if len(y) else {"status": "NOT_AVAILABLE: no rows of this split in the cache"})
+    if selection == "cv":
+        # supplementary decision rule: threshold cross-fitted inside the training rows
+        thr, cf = cross_fitted_threshold(X_tr, y_tr, groups, info["C"], seed, n_folds=cv_folds)
+        out["cross_fitted_threshold"] = {
+            "threshold": thr, **cf, "rule": "Youden's J on patient-grouped out-of-fold training scores",
+            "val": (evaluate(probe, parts["val"][0], parts["val"][1], thr)
+                    if thr is not None and len(parts["val"][1]) else None)}
     Xc, yc = parts[control_split]
     out["shuffled_label_probe"] = shuffled_label_probe(X_tr, y_tr, Xc, yc, info["C"], seed, n_permutations)
     out["shuffled_label_probe"]["split"] = control_split
@@ -347,5 +395,6 @@ def probe_report(X_tr, y_tr, X_val, y_val, X_te, y_te, groups_tr=None, seed=2026
 
 __all__ = ["C_GRID", "N_BINS", "eligible_rows", "calibration", "binary_metrics",
            "select_threshold", "fit_linear_probe", "evaluate", "hard_metrics", "baselines",
-           "shuffled_label_probe", "select_C_by_cv", "out_of_fold", "factqa_metrics", "report_fact_metrics",
+           "shuffled_label_probe", "select_C_by_cv", "cross_fitted_threshold", "out_of_fold", "factqa_metrics",
+           "report_fact_metrics",
            "probe_report"]

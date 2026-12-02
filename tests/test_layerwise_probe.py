@@ -331,3 +331,19 @@ def test_probe_report_cv_selection_leaves_validation_untouched_and_skips_weak_su
     weak = probing.probe_report(X, y, Xv, yv, np.zeros((0, 5)), np.zeros((0,), dtype=int), groups_tr=g,
                                 selection="cv", control_split="val", min_support={"val": 20})
     assert weak["status"].startswith("NOT_TRAINABLE: val support") and "probe" not in weak
+
+
+def test_cross_fitted_threshold_moves_off_half_under_class_imbalance():
+    X, y, g = _toy(n_pos=160, n_neg=40, sep=0.8)           # 80 % positive, overlapping classes
+    thr, info = probing.cross_fitted_threshold(X, y, g, C=1.0)
+    assert info["status"] == "OK" and info["n_oof"] == len(y)
+    assert thr > 0.5                                        # the fixed 0.5 rule favours the majority class
+    assert info["at_threshold"]["balanced_accuracy"] >= info["at_0.5"]["balanced_accuracy"]
+    # reported next to the preregistered fixed rule, which stays the primary one
+    Xv, yv, _ = _toy(n_pos=20, n_neg=20, seed=1)
+    rep = probing.probe_report(X, y, Xv, yv, np.zeros((0, 5)), np.zeros((0,), dtype=int), groups_tr=g,
+                               selection="cv", n_permutations=2, control_split="val")
+    cf = rep["cross_fitted_threshold"]
+    assert cf["status"] == "OK" and cf["threshold"] > 0.5 and cf["val"]["threshold"] == cf["threshold"]
+    assert rep["val"]["probe"]["threshold"] == 0.5 and "Youden" in cf["rule"]
+    assert sum(sum(r) for r in cf["val"]["confusion_matrix"]["counts_true_x_pred"]) == len(yv)
