@@ -119,8 +119,12 @@ def report_block(run):
     return out
 
 
-def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_study=None):
-    """All per-checkpoint blocks and contrasts for one population."""
+def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_study=None, gen_runs=None):
+    """All per-checkpoint blocks and contrasts for one population.
+
+    gen_runs: {label: run} of dedicated report-generation runs on the SAME study
+    subset (identical decoding batches at every checkpoint); when present their
+    generations replace the endpoint run's generations for this population."""
     recs = {lb: select(runs[lb], studies)["records"] for lb in runs}
     fs = DY.FactSet(recs, CONDS)
     out = {"population": name, "n_studies": len(studies) if studies else None,
@@ -130,7 +134,12 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
            "checkpoints": {}}
     for lb in runs:
         r = select(runs[lb], studies)
+        if gen_runs and lb in gen_runs and gen_runs[lb]["gens"]:
+            g = select(gen_runs[lb], studies)
+            r["gens"], r["clin"] = g["gens"], g["clin"]
+            r["report_source"] = f"dedicated generation run {lb}_monitorgen"
         blk = {"fraction_of_training": steps[lb], "records": len(r["records"]),
+               "report_source": r.get("report_source", "this run's generation"),
                "accuracy": {c: fs.accuracy(lb, c, n_boot=n_boot, seed=seed) for c in CONDS},
                "accuracy_by_reference": {c: fs.strata(lambda m, c=c: fs.accuracy(lb, c, m, n_boot, seed)) for c in CONDS},
                "levels": {c: fs.level(lb, c, n_boot=n_boot, seed=seed) for c in DY.CONTROLS},
@@ -327,8 +336,13 @@ def main():
     from factroute.data.manifests import load_manifest
     from factroute.utils.config import processed_dir
     entries_by_study = {e.study_id: e for e in load_manifest(processed_dir(cfg, "mimic_cxr"), "val")}
+    gen_runs = {}
+    for lb in runs:
+        g = load_run(eval_dir, lb + "_monitorgen")
+        if g is not None:
+            gen_runs[lb] = g
     res_mon, fs_mon = analyse_population(runs, steps, studies, "monitoring_subset", args.n_boot, args.seed,
-                                         entries_by_study)
+                                         entries_by_study, gen_runs=gen_runs)
     full_labels = [lb for lb in runs if runs[lb]["summary"].get("n_studies", 0) > (len(studies) if studies else 0)]
     res_end, fs_end = (analyse_population({lb: runs[lb] for lb in full_labels}, steps, None, "full_validation",
                                           args.n_boot, args.seed, entries_by_study) if len(full_labels) >= 1 else None)
