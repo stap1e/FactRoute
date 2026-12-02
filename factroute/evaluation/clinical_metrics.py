@@ -25,19 +25,32 @@ POSITIVE_STATUS = 1
 
 
 class CheXbertLabeler:
-    def __init__(self, ckpt_zoo_dir, device="cuda"):
+    def __init__(self, ckpt_zoo_dir, device="cuda", batch_size=32):
         self.model = CheXbert(ckpt_zoo_dir, BERT_PATH, DEFAULT_CHEXBERT_PATH,
                               device=device)
         self.model.to(device)
+        self.batch_size = batch_size
         self.provenance = {"extractor_name": "chexbert",
                            "checkpoint": DEFAULT_CHEXBERT_PATH,
                            "bert_path": BERT_PATH,
-                           "configuration_hash": "vendored-unchanged"}
+                           "configuration_hash": "vendored-unchanged",
+                           "label_batch_size": batch_size}
 
     def label(self, reports):
-        """reports: list[str] -> np.ndarray (n, 14) of CheXbert statuses."""
+        """reports: list[str] -> np.ndarray (n, 14) of CheXbert statuses.
+
+        The vendored model pads every report of one call to the longest one
+        and runs them in a single forward; a whole evaluation set (1,131
+        generated reports of up to 256 new tokens) does not fit next to the
+        evaluated model on one card, so the forward is chunked. Padding is
+        masked, so the statuses do not depend on the chunking (checked on
+        real reports by tests/test_clinical_metrics_gpu.py).
+        """
+        reports = list(reports)
         with torch.no_grad():
-            preds = self.model(list(reports)).cpu().numpy()   # (n, 14)
+            preds = np.concatenate([self.model(reports[i:i + self.batch_size]).cpu().numpy()
+                                    for i in range(0, len(reports), self.batch_size)]) \
+                if reports else np.zeros((0, 14), dtype=np.int64)
         full = np.zeros((len(reports), len(C.CONDITIONS)), dtype=int)
         full[:, :13] = preds[:, :13]
         full[:, 13] = preds[:, 13]       # no_finding: 2-way head (0/1)

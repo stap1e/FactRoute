@@ -95,3 +95,33 @@ def test_intervention_images():
     n = noise_image(seed=1)
     assert n.size == (896, 896)
     assert visual_dependency_gap(0.8, 0.5) == 0.3
+
+
+def test_chexbert_labeler_chunks_the_forward(monkeypatch):
+    """The vendored model runs one padded batch per call; the labeler chunks it."""
+    import torch
+    import zlib
+    from factroute.evaluation import clinical_metrics as CM
+
+    class _FakeCheXbert:
+        def __init__(self):
+            self.batches = []
+
+        def to(self, device):
+            return self
+
+        def __call__(self, reports):
+            self.batches.append(len(reports))
+            reports[:] = [r.strip() for r in reports]     # the real model mutates its input
+            return torch.tensor([[zlib.crc32(r.encode()) % 4] * 14 for r in reports])
+
+    monkeypatch.setattr(CM, "CheXbert", lambda *a, **k: _FakeCheXbert())
+    reports = [f"report {i} " for i in range(70)]
+    lab = CM.CheXbertLabeler("ckpt", device="cpu", batch_size=32)
+    out = lab.label(reports)
+    assert lab.model.batches == [32, 32, 6]
+    assert out.shape == (70, 14) and reports[0] == "report 0 "
+    lab.batch_size = 70
+    assert (lab.label(reports) == out).all()
+    assert lab.provenance["label_batch_size"] == 32
+    assert lab.label([]).shape == (0, 14)

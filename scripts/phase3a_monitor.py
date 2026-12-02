@@ -263,11 +263,13 @@ def cmd_run(args, cfg):
             ref_sha = hashlib.sha256("\n".join(refs).encode()).hexdigest()
             ckey = MN.component_key("clinical", sheet_sha, studies, {"labeler": "chexbert", "version": None},
                                     prep, {"predictions_sha256": pred_sha, "references_sha256": ref_sha,
-                                           "device": "gpu" if backbone.device_name != "cpu" else "cpu"}, versions)
+                                           "device": "gpu" if backbone.device_name != "cpu" else "cpu",
+                                           "label_batch_size": args.batch_label}, versions)
             clin = None if args.no_cache else RC.read(cache_dir, ckey)
             t0 = time.time()
             if clin is None:
-                lab = CheXbertLabeler(path_for(cfg, "ckpt_zoo_dir"), device=backbone.device_name)
+                lab = CheXbertLabeler(path_for(cfg, "ckpt_zoo_dir"), device=backbone.device_name,
+                                      batch_size=args.batch_label)
                 pred = lab.label(hyps)
                 ref = lab.label(refs)
                 clin = [{"pred": list(map(int, p)), "ref": list(map(int, r))} for p, r in zip(pred, ref)]
@@ -335,6 +337,7 @@ def main():
     pr.add_argument("--batch-score", type=int, default=12)
     pr.add_argument("--batch-gen", type=int, default=4)
     pr.add_argument("--max-new-tokens", type=int, default=256)
+    pr.add_argument("--batch-label", type=int, default=32, help="CheXbert reports per forward")
     pr.add_argument("-g", "--gpu", default=None)
     args = ap.parse_args()
     cfg = resolve_paths(load_config(f"configs/datasets/{args.dataset}.yaml"))
