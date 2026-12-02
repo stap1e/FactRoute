@@ -134,8 +134,9 @@ def main():
     entries = [by_id[s] for s in studies]
     gen_entries = entries[:args.n_generate]
     model_dir = path_for(cfg, "medgemma_dir")
-    mcfg = cfg.get("model", {})
-    lora_cfg = dict(cfg.get("lora", {}))
+    mcfg = dict(cfg.get("model_cfg") or {})
+    lora_cfg = dict(cfg.get("lora") or {})
+    lora_cfg.pop("enabled", None)
 
     # 1. Load B0 (pretrained frozen, no adapter — exact step0000 path)
     bb0 = MedGemmaBackbone(

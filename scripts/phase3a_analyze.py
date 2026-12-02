@@ -116,7 +116,7 @@ def report_block(run):
         prf = binarised_prf(np.asarray([c["pred"] for c in clin], dtype=int), np.asarray([c["ref"] for c in clin], dtype=int))
         out["chexbert"] = {k: prf[k] for k in ("macro_f1", "micro_f1", "macro_precision", "macro_recall",
                                                "micro_precision", "micro_recall")}
-        out["chexbert_per_condition"] = prf.get("per_condition")
+        out["chexbert_per_condition"] = prf.get("per_condition_f1")
     else:
         out["chexbert"] = None
     return out
@@ -245,21 +245,20 @@ def _report_contrast(run_a, run_b, entries_by_study, n_boot=2000, seed=2026):
         rf = np.asarray([ca[s]["ref"] for s in common], dtype=int)
         prf_a = binarised_prf(pa, rf)
         prf_b = binarised_prf(pb, rf)
-        from factroute.evaluation.clinical_metrics import CHEXBERT_CONDITIONS, MAIN_5_CONDITIONS
+        from factroute.evaluation.clinical_metrics import MAIN_OBSERVATIONS
 
         def _prf_from_counts(tp_c, fp_c, fn_c):
             denom = 2.0 * tp_c + fp_c + fn_c
             with np.errstate(divide="ignore", invalid="ignore"):
-                f1_c = np.where(denom > 0, 2.0 * tp_c / denom, np.nan)
-            macro = np.nanmean(f1_c, axis=-1)
+                f1_c = np.where(denom > 0, 2.0 * tp_c / denom, 0.0)
+            macro = np.mean(f1_c, axis=-1)
             tp_s, fp_s, fn_s = tp_c.sum(axis=-1), fp_c.sum(axis=-1), fn_c.sum(axis=-1)
             md = 2.0 * tp_s + fp_s + fn_s
-            micro = np.where(md > 0, 2.0 * tp_s / md, np.nan)
+            micro = np.where(md > 0, 2.0 * tp_s / md, 0.0)
             return macro, micro
 
-        used_names = list((prf_a.get("per_condition") or {}).keys())
-        used_cols = [CHEXBERT_CONDITIONS.index(c) for c in used_names if c in CHEXBERT_CONDITIONS] or [
-            CHEXBERT_CONDITIONS.index(c) for c in MAIN_5_CONDITIONS]
+        used_names = list((prf_a.get("per_condition_f1") or {}).keys()) or list(MAIN_OBSERVATIONS)
+        used_cols = [C.CONDITIONS.index(c) for c in used_names]
         pa_b, pb_b, rf_b = (pa[:, used_cols] == 1), (pb[:, used_cols] == 1), (rf[:, used_cols] == 1)
         K, P = len(used_cols), len(pnames)
         tp_a_p = np.zeros((P, K)); fp_a_p = np.zeros((P, K)); fn_a_p = np.zeros((P, K))

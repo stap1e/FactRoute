@@ -140,3 +140,28 @@ def test_pair_discrimination_and_matched_disturbance_and_contrasts():
     assert dm1["mean"] == pytest.approx(0.0)
     dc = DY.disturbance_contrast(r0, r1, DY.MATCHED_OPPOSITE, n_boot=30, kind="p_yes")
     assert dc["mean"] == pytest.approx(-dm0["mean"])
+
+
+def test_report_contrast_computes_clustered_chexbert_f1_diff():
+    import importlib.util
+    from conftest import make_entry
+    spec = importlib.util.spec_from_file_location("phase3a_analyze", "scripts/phase3a_analyze.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    entries = {f"s{i}": make_entry(patient=f"p{i // 2}", study=f"s{i}") for i in range(6)}
+    ref_vec = [1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pred_a = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pred_b = [1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    run_a = {"label": "t0",
+             "report_losses": [{"study_id": s, "loss": 2.0, "sup_tokens": 10} for s in entries],
+             "gens": [{"study_id": s, "prediction": "normal lungs", "reference": "cardiomegaly and edema"} for s in entries],
+             "clin": [{"pred": pred_a, "ref": ref_vec} for _ in entries]}
+    run_b = {"label": "t1",
+             "report_losses": [{"study_id": s, "loss": 1.0, "sup_tokens": 10} for s in entries],
+             "gens": [{"study_id": s, "prediction": "cardiomegaly and edema", "reference": "cardiomegaly and edema"} for s in entries],
+             "clin": [{"pred": pred_b, "ref": ref_vec} for _ in entries]}
+    rc = mod._report_contrast(run_a, run_b, entries, n_boot=40, seed=2026)
+    assert rc["report_loss_diff"]["mean"] == pytest.approx(-1.0)
+    assert rc["chexbert_macro_f1_diff"]["mean"] > 0.0
+    assert rc["chexbert_micro_f1_diff"]["mean"] > 0.0
+    assert rc["chexbert_macro_f1_diff"]["ci95"][0] <= rc["chexbert_macro_f1_diff"]["mean"] <= rc["chexbert_macro_f1_diff"]["ci95"][1]
