@@ -212,10 +212,12 @@ def fact_states(z, ma, min_auc=0.7):
                 decided = None if s not in answer else (answer[s] == ref)
                 if decided is None:
                     c["unknown:instrument_missing:decision"] += 1
+                elif not reliable:
+                    # no failure type without a reliable instrument (task H rule)
+                    c["unknown:unreliable_probe"] += 1
                 elif not probe_right:
-                    c["unknown:unreliable_probe" if not reliable else
-                      ("acquisition_failure_candidate" if not decided else
-                       "unknown:conflicting_measurements")] += 1
+                    c["acquisition_failure_candidate" if not decided else
+                      "unknown:conflicting_measurements"] += 1
                 elif not decided:
                     c["utilization_failure_candidate"] += 1
                 else:
