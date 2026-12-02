@@ -114,7 +114,7 @@ def main():
     fig, ax = plt.subplots(4, 1, figsize=(9, 11), sharex=True)
     ax[0].plot(steps, losses, lw=0.6, color="0.6", label="loss per step")
     ax[0].plot(steps, [losses[max(0, i - 49):i + 1].mean() for i in range(n)], lw=1.6, label="mean of 50 steps")
-    ax[0].set_ylabel("training loss (mean CE per instance)")
+    ax[0].set_ylabel("training loss\n(CE per instance)")
     ax[0].legend(fontsize=8)
     ax2 = ax[0].twinx()
     ax2.plot(steps, lr, color="tab:red", lw=0.8, alpha=0.7)
@@ -123,7 +123,7 @@ def main():
         for a in ax:
             a.axvline(s, color="0.8", lw=0.6, ls="--")
     ax[1].plot(steps, gn, lw=0.6)
-    ax[1].set_ylabel("gradient norm (before clipping at 1.0)")
+    ax[1].set_ylabel("gradient norm\n(before clipping at 1.0)")
     ax[1].axhline(1.0, color="tab:red", lw=0.6, ls=":")
     ax[2].plot(steps[:len(sup)], sup, lw=0.6)
     ax[2].set_ylabel("supervised tokens per step")
