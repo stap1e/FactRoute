@@ -17,6 +17,7 @@ import argparse
 from collections import Counter
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -36,6 +37,19 @@ from factroute.evaluation import hallucination_taxonomy as HT  # noqa: E402
 
 LABEL = "PILOT_ONLY"
 CONDS = list(DY.CONTROLS) + [DY.CORRECT]
+# a free-running generation that stops right after the examination header
+# ("Portable AP upright chest film ___ at 10:55 is submitted.")
+_HEADER_ONLY = re.compile(r"^(Portable|AP|PA)\b.*? at \d\d:\d\d is submitted\.\s*$", re.S)
+HEADER_ONLY_RULE = "starts with Portable / AP / PA and ends with '<clock time> is submitted.'"
+
+
+def _header_only(text):
+    return bool(_HEADER_ONLY.match((text or "").strip()))
+
+
+def _view_class(views):
+    v = {str(x).upper() for x in (views or [])}
+    return "AP" if "AP" in v else "PA" if "PA" in v else "OTHER"
 
 
 def _jsonl(path):
@@ -93,7 +107,17 @@ def select(run, studies=None):
     return out
 
 
-def report_block(run):
+def _reference_summary(studies, facts_by_study):
+    """What the reference reports of `studies` state (definite facts of the sheet)."""
+    if not facts_by_study:
+        return None
+    fs = [facts_by_study[s] for s in studies if s in facts_by_study]
+    return {"n_with_facts": len(fs),
+            "reference_no_finding_YES": sum(f.get("no_finding") == "YES" for f in fs),
+            "reference_other_positive": sum(any(v == "YES" and o != "no_finding" for o, v in f.items()) for f in fs)}
+
+
+def report_block(run, facts_by_study=None, views_by_study=None):
     """Report-level metrics of a (possibly filtered) run."""
     gens, clin = run["gens"], run["clin"]
     out = {"n_studies": len(gens) if gens else 0}
@@ -127,6 +151,28 @@ def report_block(run):
         out["chexbert_per_condition"] = prf.get("per_condition_f1")
     else:
         out["chexbert"] = None
+    # post-hoc descriptive block (preregistration addendum A5): how concentrated the
+    # free-running outputs are, how many stop after the examination header, and what
+    # the reference reports of those studies state
+    texts = [h.strip() for h in hyps]
+    counts = Counter(texts)
+    top = counts.most_common(1)[0]
+    hdr = [g["study_id"] for g, t in zip(gens, texts) if _header_only(t)]
+    top_st = [g["study_id"] for g, t in zip(gens, texts) if t == top[0]]
+    out["concentration"] = {
+        "status": "POST_HOC_DESCRIPTIVE",
+        "n_distinct_outputs": len(counts),
+        "top1_share": top[1] / len(texts), "top1_words": len(top[0].split()),
+        "top3_share": sum(k for _, k in counts.most_common(3)) / len(texts),
+        "mentions_clear_lungs": _mean([int("lungs are clear" in t.lower()) for t in texts]),
+        "header_only": {"n": len(hdr), "share": len(hdr) / len(texts), "rule": HEADER_ONLY_RULE,
+                        "studies_by_view": (dict(Counter(_view_class(views_by_study[g["study_id"]]) for g in gens))
+                                            if views_by_study else None),
+                        "header_only_by_view": (dict(Counter(_view_class(views_by_study[s]) for s in hdr))
+                                                if views_by_study else None)},
+        "top1_output": {"n": top[1], "words": len(top[0].split()),
+                        "references": _reference_summary(top_st, facts_by_study)},
+        "header_only_references": _reference_summary(hdr, facts_by_study)}
     return out
 
 
@@ -308,6 +354,8 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
            "bootstrap": {"unit": "patient", "n_boot": n_boot, "seed": seed, "interval": "95 % percentile"},
            "checkpoints": {}}
     selected_runs = {}
+    # reference facts and view position per study (for the post-hoc concentration block)
+    facts_by_study, views_by_study = {}, ({} if entries_by_study else None)
     for lb in runs:
         r = select(runs[lb], studies)
         if gen_runs and lb in gen_runs and gen_runs[lb]["gens"]:
@@ -315,6 +363,14 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
             r["gens"], r["clin"] = g["gens"], g["clin"]
             r["report_source"] = f"dedicated generation run {lb}_monitorgen"
         selected_runs[lb] = r
+        for rec in r["records"]:
+            if rec["condition"] == DY.CORRECT:
+                facts_by_study.setdefault(rec["study_id"], {})[rec["observation"]] = rec["reference"]
+    if views_by_study is not None:
+        for lb, r in selected_runs.items():
+            for g in r["gens"] or []:
+                if g["study_id"] in entries_by_study:
+                    views_by_study[g["study_id"]] = entries_by_study[g["study_id"]].views
         pdisc = DY.pair_discrimination(r["records"], n_boot=n_boot, seed=seed)
         blk = {"fraction_of_training": steps[lb], "records": len(r["records"]),
                "report_source": r.get("report_source", "this run's generation"),
@@ -349,7 +405,7 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
                "sensitivity": DY.sensitivity(r["pairs"], DY.clusters_of_pairs(r["records"]), n_boot, seed)
                if r["pairs"] else {"mean": None, "n_pairs": 0},
                "sensitivity_per_observation": {},
-               "report": report_block(r),
+               "report": report_block(r, facts_by_study, views_by_study),
                "report_loss": ({"n_studies": len(r["report_losses"]),
                                 "mean_loss_per_instance": _mean([x["loss"] for x in r["report_losses"]]),
                                 "token_weighted_loss": (sum(x["loss"] * x["sup_tokens"] for x in r["report_losses"]) /

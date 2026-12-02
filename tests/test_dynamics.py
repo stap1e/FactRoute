@@ -165,3 +165,30 @@ def test_report_contrast_computes_clustered_chexbert_f1_diff():
     assert rc["chexbert_macro_f1_diff"]["mean"] > 0.0
     assert rc["chexbert_micro_f1_diff"]["mean"] > 0.0
     assert rc["chexbert_macro_f1_diff"]["ci95"][0] <= rc["chexbert_macro_f1_diff"]["mean"] <= rc["chexbert_macro_f1_diff"]["ci95"][1]
+
+
+def test_report_block_concentration_counts_header_only_outputs_by_view():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("phase3a_analyze", "scripts/phase3a_analyze.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    stock = "The lungs are clear. No acute osseous abnormalities."
+    gens = [{"study_id": "s1", "prediction": stock, "reference": "clear"},
+            {"study_id": "s2", "prediction": stock, "reference": "clear"},
+            {"study_id": "s3", "prediction": "Portable AP upright chest film ___ at 10:55 is submitted.", "reference": "edema"},
+            {"study_id": "s4", "prediction": "Cardiomegaly with mild edema.", "reference": "cardiomegaly"}]
+    facts = {"s1": {"no_finding": "YES"}, "s2": {"no_finding": None, "edema": "YES"},
+             "s3": {"edema": "YES"}, "s4": {"cardiomegaly": "YES"}}
+    views = {"s1": ["PA"], "s2": ["AP"], "s3": ["AP"], "s4": ["AP", "LATERAL"]}
+    c = mod.report_block({"gens": gens, "clin": None}, facts, views)["concentration"]
+    assert c["status"] == "POST_HOC_DESCRIPTIVE"
+    assert c["n_distinct_outputs"] == 3 and c["top1_share"] == 0.5 and c["top3_share"] == 1.0
+    assert c["header_only"]["n"] == 1 and c["header_only"]["header_only_by_view"] == {"AP": 1}
+    assert c["header_only"]["studies_by_view"] == {"AP": 3, "PA": 1}
+    assert c["top1_output"]["references"] == {"n_with_facts": 2, "reference_no_finding_YES": 1,
+                                              "reference_other_positive": 1}
+    assert c["header_only_references"]["reference_other_positive"] == 1
+    # without the optional inputs the summaries are simply absent
+    assert mod.report_block({"gens": gens, "clin": None})["concentration"]["header_only"]["studies_by_view"] is None
+    assert mod._header_only("Portable supine chest radiograph ___ at 13:13 is submitted.")
+    assert not mod._header_only("Portable AP chest film ___ at 10:55 is submitted. The lungs are clear.")

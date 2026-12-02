@@ -356,3 +356,18 @@ features and support rule are unchanged; the candidate-state typing is given
 under both rules. The fixed-threshold results remain the preregistered
 primary; the decision was taken after seeing step-0 outputs of the
 pretrained model and before the step-1250 cache existed.
+
+**A5 — 2026-12-02 16:30 UTC: post-hoc descriptive block on the concentration of the
+generated reports.** After the final endpoint evaluations had been inspected, the
+100 % outputs showed two things that the preregistered report metrics do not
+name: many identical short "normal" reports, and outputs that stop after the
+examination header. `scripts/phase3a_analyze.py` therefore adds a block
+`report.concentration` (status `POST_HOC_DESCRIPTIVE`) to every report block:
+the number of distinct outputs, the share of the most frequent and of the three
+most frequent outputs, the share mentioning "lungs are clear", the number and
+share of header-only outputs (rule: starts with Portable / AP / PA and ends
+with "`<clock time>` is submitted.") by view position, and what the reference
+reports of those studies state (definite facts of the evaluation sheet). The
+block was not preregistered; it is descriptive, it does not use the rule
+parser, and no decision in the final report depends on it. One unit test was
+added; the analysis is re-run from the commit that holds it.
