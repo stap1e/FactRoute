@@ -194,6 +194,28 @@ class MedGemmaBackbone:
         return [n for mod in (self._vision_tower, self._projector)
                 for n, p in mod.named_parameters() if p.requires_grad]
 
+    def frozen_path_digest(self):
+        """SHA-256 over every parameter and buffer of the vision tower and the
+        projector (role, name, shape, float32 bytes).
+
+        LoRA setting A freezes both, so two checkpoints that differ only by
+        their adapter must return the SAME digest; a different one means the
+        frozen path changed and any representation comparison is void until
+        the cause is found. bf16 -> float32 is exact, so the digest does not
+        depend on the casting.
+        """
+        import hashlib
+        h = hashlib.sha256()
+        n_tensors = n_params = 0
+        for role, mod in (("vision_tower", self._vision_tower), ("projector", self._projector)):
+            for name, t in sorted(list(mod.named_parameters()) + list(mod.named_buffers())):
+                x = t.detach().to(torch.float32).cpu().contiguous()
+                h.update(f"{role}/{name}:{tuple(x.shape)}:".encode())
+                h.update(x.numpy().tobytes())
+                n_tensors += 1
+                n_params += int(x.numel())
+        return {"n_tensors": n_tensors, "n_params": n_params, "sha256": h.hexdigest()}
+
     @torch.no_grad()
     def extract_projected_features(self, pixel_values, pooled=True):
         """Frozen-feature readout for probes (never for training)."""

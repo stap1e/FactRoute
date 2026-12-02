@@ -38,6 +38,15 @@ from factroute.models import probing  # noqa: E402
 from factroute.models.visual_probe import MLPProbe  # noqa: E402
 
 
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1 << 22), b""):
+            h.update(c)
+    return h.hexdigest()
+
+
 def load_features(npz_path):
     z = np.load(npz_path, allow_pickle=True)
     return {k: z[k] for k in z.files}
@@ -46,6 +55,9 @@ def load_features(npz_path):
 def _rows(data, feature, condition, split):
     """(X, y, groups, study_ids) of one feature x observation x split."""
     layered = f"study_ids|{split}" in data
+    empty = (np.zeros((0, 0)), np.zeros((0,), dtype=int), np.zeros((0,), dtype=str), np.zeros((0,), dtype=str))
+    if layered and f"y|{condition}|{split}" not in data:
+        return empty                                         # split not in the cache (Phase 3A: no test)
     if layered:
         ids = data[f"study_ids|{split}"]
         y = data[f"y|{condition}|{split}"]
@@ -99,6 +111,16 @@ def main():
     ap.add_argument("--tune-threshold", action="store_true",
                     help="choose the decision threshold on the validation split (default 0.5)")
     ap.add_argument("--permutations", type=int, default=5)
+    ap.add_argument("--select-c", choices=["val", "cv"], default="val",
+                    help="'val': C chosen on the validation split (Phase-2 protocol); 'cv': C chosen by "
+                         "patient-grouped cross-validation inside the TRAINING rows, validation scored once")
+    ap.add_argument("--cv-folds", type=int, default=5)
+    ap.add_argument("--min-support", default=None,
+                    help="e.g. 30,10: skip observations with fewer than 30 rows of a class in train or "
+                         "10 in val (reported as NOT_TRAINABLE with the counts)")
+    ap.add_argument("--out-tag", default="", help="appended to the output file name")
+    ap.add_argument("--control-split", choices=["test", "val"], default="test",
+                    help="split on which the shuffled-label control is scored (val when the cache has no test)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     feature = args.feature or args.layer
@@ -111,6 +133,8 @@ def main():
     out_dir = args.out or os.path.join(output_root(cfg), "probes")
     os.makedirs(out_dir, exist_ok=True)
     data = load_features(path)
+    if f"{feature}|val" not in data and f"{feature}_val" not in data:
+        raise SystemExit(f"feature {feature!r} has no validation rows in {os.path.basename(path)}")
     if f"{feature}|train" not in data and f"{feature}_train" not in data:
         raise SystemExit(f"feature {feature!r} is not in the cache {os.path.basename(path)}")
 
@@ -120,14 +144,19 @@ def main():
            "features_file": os.path.basename(path),
            "cache_key": (json.loads(str(data["meta"])).get("cache_key") if "meta" in data else None),
            **run_identity("configs/base.yaml", cfg, cfg["repo_root"]),
-           "primary_instrument": args.probe == "linear",
+           "primary_instrument": args.probe == "linear", "select_c": args.select_c,
+           "features_file_sha256": _sha256(path),
            "note": "linear decodability of a report-derived label in a frozen representation; "
                    "not image truth; smoke scale is not evidence"}
     if args.probe == "linear":
+        min_support = ({dict(zip(("train", "val"), (int(x) for x in args.min_support.split(","))))
+                        if args.min_support else None})
         report = probing.probe_report(X_tr, y_tr, parts["val"][0], parts["val"][1],
                                       parts["test"][0], parts["test"][1], groups_tr=g_tr,
                                       tune_threshold=args.tune_threshold,
-                                      n_permutations=args.permutations)
+                                      n_permutations=args.permutations, selection=args.select_c,
+                                      cv_folds=args.cv_folds, min_support=min_support,
+                                      control_split=args.control_split)
     else:
         report = _mlp_report(parts, data, args)
     for split in ("val", "test"):
@@ -138,6 +167,10 @@ def main():
     slug = feature.replace("|", "-").replace("@", "-")
     name = (f"probe_{args.condition}_{args.layer}_{args.probe}.json" if args.layer
             else f"probe_{args.condition}_{slug}_{args.probe}.json")
+    if args.select_c == "cv":
+        name = name[:-5] + "_cvselect.json"                 # never overwrites a Phase-2 result
+    if args.out_tag:
+        name = name[:-5] + f"_{args.out_tag}.json"
     out = os.path.join(out_dir, name)
     write_json(out, res)
     print(json.dumps(res, indent=1, default=str))

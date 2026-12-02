@@ -291,3 +291,43 @@ def test_sklearn_balanced_accuracy_matches_the_old_probe_metric():
     y, p = np.array([0, 1, 1, 0, 1, 0]), np.array([0, 1, 0, 0, 1, 1])
     assert probe_metrics(y, p)["balanced_accuracy"] == round(balanced_accuracy_score(y, p), 4)
     assert probing.hard_metrics(y, p)["balanced_accuracy"] == round(balanced_accuracy_score(y, p), 4)
+
+
+# ------------------------------------------------------- Phase 3A probe protocol
+def _toy(n_pos=30, n_neg=30, seed=0, sep=1.5):
+    rng = np.random.default_rng(seed)
+    X = np.vstack([rng.normal(size=(n_pos, 5)) + sep, rng.normal(size=(n_neg, 5)) - sep])
+    y = np.array([1] * n_pos + [0] * n_neg)
+    g = np.array([f"p{i // 2:03d}" for i in range(len(y))])          # two studies per patient
+    return X, y, g
+
+
+def test_select_c_by_cv_needs_both_classes_and_keeps_the_smaller_c_on_ties():
+    X, y, g = _toy()
+    best, table = probing.select_C_by_cv(X, y, g, n_folds=5)
+    assert best in probing.C_GRID and len(table) == len(probing.C_GRID)
+    assert all(row["cv_n"] == len(y) for row in table)               # every row scored out of fold
+    assert table[0]["folds"] == 5
+    # no signal -> identical scores -> the smallest C of the grid is kept
+    X0, y0, g0 = _toy(sep=0.0, seed=3)
+    best0, _ = probing.select_C_by_cv(X0, y0, g0, n_folds=5)
+    scores = {row["C"]: row["cv_balanced_accuracy"] for row in probing.select_C_by_cv(X0, y0, g0)[1]}
+    assert scores[best0] == max(scores.values())
+    # one class only -> nothing selectable
+    assert probing.select_C_by_cv(X0, np.ones(len(y0), dtype=int), g0)[0] is None
+
+
+def test_probe_report_cv_selection_leaves_validation_untouched_and_skips_weak_support():
+    X, y, g = _toy(n_pos=40, n_neg=40)
+    Xv, yv, _ = _toy(n_pos=12, n_neg=12, seed=1)
+    rep = probing.probe_report(X, y, Xv, yv, np.zeros((0, 5)), np.zeros((0,), dtype=int), groups_tr=g,
+                               selection="cv", n_permutations=5, control_split="val", min_support={"val": 10})
+    assert rep["status"] == "OK" and rep["selection"] == "cv"
+    assert rep["fit"]["C"] in probing.C_GRID and "cross-validation" in rep["fit"]["selection"]
+    assert "val_balanced_accuracy" not in rep["fit"]["table"][0]               # validation never ranked C
+    assert rep["test"]["status"].startswith("NOT_AVAILABLE")
+    assert rep["shuffled_label_probe"]["split"] == "val" and rep["shuffled_label_probe"]["n_permutations"] == 5
+    assert rep["support_val"] == {"positive": 12, "negative": 12}
+    weak = probing.probe_report(X, y, Xv, yv, np.zeros((0, 5)), np.zeros((0,), dtype=int), groups_tr=g,
+                                selection="cv", control_split="val", min_support={"val": 20})
+    assert weak["status"].startswith("NOT_TRAINABLE: val support") and "probe" not in weak

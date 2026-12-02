@@ -307,6 +307,8 @@ def m3_layers(args):
     meta = {"cache_format": "layers-v1", "cache_key": key, "counts": counts,
             "extractor": extractor.spec(),
             "subsets": {k: {"file": v, "sha256": subset_shas[k]} for k, v in subsets.items()},
+            "frozen_path": backbone.frozen_path_digest(),       # setting A: must match across checkpoints
+            "trainable_feature_path": backbone.feature_path_trainable()[:3],
             "label": "PILOT_ONLY" if subsets else None,
             "label_markers": {"1": "positive", "0": "explicit negative",
                               str(LABEL_BLANK): "masked"},

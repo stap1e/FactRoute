@@ -204,6 +204,34 @@ def shuffled_label_probe(X_tr, y_tr, X_eval, y_eval, C, seed=2026, n_permutation
     return out
 
 
+def select_C_by_cv(X_tr, y_tr, groups, seed=2026, grid=C_GRID, n_folds=5):
+    """Regularisation chosen INSIDE the training rows: patient-grouped K-fold
+    cross-validation, mean balanced accuracy of the out-of-fold predictions
+    per C. Ties keep the smaller C (first in the ascending grid). Returns
+    (chosen C or None when no fold is trainable, the per-C table with the
+    cross-fitted training metrics)."""
+    from sklearn.model_selection import GroupKFold
+    X, y, g = np.asarray(X_tr), np.asarray(y_tr).astype(int), np.asarray(groups)
+    n_folds = max(2, min(int(n_folds), len(np.unique(g))))
+    table, score = [], {}
+    for C_ in grid:
+        oof = np.full(len(y), -1)
+        for tr, te in GroupKFold(n_splits=n_folds).split(X, y, g):
+            if len(np.unique(y[tr])) < 2:
+                continue
+            oof[te] = LinearProbe(C_=C_, seed=seed).fit(X[tr], y[tr]).predict(X[te])
+        m = hard_metrics(y[oof >= 0], oof[oof >= 0])
+        table.append({"C": C_, "cv_balanced_accuracy": m.get("balanced_accuracy"),
+                      "cv_accuracy": m.get("accuracy"), "cv_macro_f1": m.get("macro_f1"),
+                      "cv_n": m.get("n"), "folds": n_folds, "undefined": m.get("undefined", [])})
+        score[C_] = m.get("balanced_accuracy")
+    best = None
+    for C_ in grid:                                    # ascending: the first maximum wins
+        if score[C_] is not None and (best is None or score[C_] > score[best]):
+            best = C_
+    return best, table
+
+
 def out_of_fold(probe, X_tr, y_tr, groups, C, seed=2026):
     """PATIENT-grouped out-of-fold metrics on the training rows."""
     make = lambda: LinearProbe(C_=C, seed=seed)  # noqa: E731
@@ -253,29 +281,64 @@ def report_fact_metrics(codes, y):
 
 
 def probe_report(X_tr, y_tr, X_val, y_val, X_te, y_te, groups_tr=None, seed=2026,
-                 tune_threshold=False, n_permutations=5):
-    """Full probe evaluation on cached features (labels: 1 / 0, others masked)."""
+                 tune_threshold=False, n_permutations=5, selection="val", cv_folds=5,
+                 min_support=None, control_split="test"):
+    """Full probe evaluation on cached features (labels: 1 / 0, others masked).
+
+    selection = "val": C chosen on the validation split (Phase-2 protocol; the
+    validation numbers are then selection-fit). selection = "cv": C chosen by
+    patient-grouped cross-validation inside the TRAINING rows, so the
+    validation split is scored once, untouched by any choice.
+    min_support = {"train": n, "val": n}: an observation with fewer than n rows
+    of either class is NOT probed (status NOT_TRAINABLE with its counts).
+    control_split: split on which the shuffled-label control is scored. Without
+    test rows (Phase 3A: no test-split access) pass "val"; `test` is then
+    reported as NOT_AVAILABLE instead of being computed.
+    """
     parts = {"train": (X_tr, y_tr), "val": (X_val, y_val), "test": (X_te, y_te)}
     keep = {s: eligible_rows(y) for s, (X, y) in parts.items()}
     for s in parts:
         if keep[s].sum() != len(keep[s]):
             parts[s] = (np.asarray(parts[s][0])[keep[s]], np.asarray(parts[s][1])[keep[s]])
     X_tr, y_tr = parts["train"]
-    out = {"n_eligible": {s: int(k.sum()) for s, k in keep.items()}, "seed": seed}
+    out = {"n_eligible": {s: int(k.sum()) for s, k in keep.items()}, "seed": seed,
+           "selection": selection}
+    for s in parts:
+        yy = parts[s][1]
+        out[f"support_{s}"] = {"positive": int((yy == 1).sum()), "negative": int((yy == 0).sum())}
+    if min_support:
+        for s, n in min_support.items():
+            sup = out[f"support_{s}"]
+            if min(sup["positive"], sup["negative"]) < int(n):
+                out["status"] = (f"NOT_TRAINABLE: {s} support {sup} below the minimum {n} per class")
+                return out
     if len(np.unique(y_tr)) < 2:
         out["status"] = "NOT_TRAINABLE: the training rows hold one class"
         return out
-    probe, info = fit_linear_probe(X_tr, y_tr, parts["val"][0], parts["val"][1], seed,
-                                   tune_threshold=tune_threshold)
+    if selection == "cv":
+        groups = np.asarray(groups_tr)[keep["train"]] if groups_tr is not None else np.arange(len(y_tr))
+        chosen, table = select_C_by_cv(X_tr, y_tr, groups, seed=seed, n_folds=cv_folds)
+        if chosen is None:
+            out["status"] = "NOT_TRAINABLE: no cross-validation fold holds both classes"
+            return out
+        probe = LinearProbe(C_=chosen, seed=seed).fit(X_tr, y_tr)
+        info = {"grid": list(C_GRID), "tune_threshold": False, "threshold": 0.5, "table": table, "C": chosen,
+                "selection": f"C by patient-grouped {cv_folds}-fold cross-validation inside the training "
+                             "rows; validation untouched by the choice"}
+    else:
+        probe, info = fit_linear_probe(X_tr, y_tr, parts["val"][0], parts["val"][1], seed,
+                                       tune_threshold=tune_threshold)
     out["status"] = "OK"
     out["fit"] = info
     out["feature_dimension"] = int(np.asarray(X_tr).shape[1])
     out["probe"] = {"kind": "logistic regression (linear)", "n_parameters": int(np.asarray(X_tr).shape[1] + 1)}
     for s in ("val", "test"):
         X, y = parts[s]
-        out[s] = {"probe": evaluate(probe, X, y, info["threshold"]), **baselines(y_tr, y)}
-    out["shuffled_label_probe"] = shuffled_label_probe(
-        X_tr, y_tr, parts["test"][0], parts["test"][1], info["C"], seed, n_permutations)
+        out[s] = ({"probe": evaluate(probe, X, y, info["threshold"]), **baselines(y_tr, y)}
+                  if len(y) else {"status": "NOT_AVAILABLE: no rows of this split in the cache"})
+    Xc, yc = parts[control_split]
+    out["shuffled_label_probe"] = shuffled_label_probe(X_tr, y_tr, Xc, yc, info["C"], seed, n_permutations)
+    out["shuffled_label_probe"]["split"] = control_split
     if groups_tr is not None:
         out["train_out_of_fold"] = out_of_fold(probe, X_tr, y_tr, np.asarray(groups_tr)[keep["train"]],
                                                info["C"], seed)
@@ -284,5 +347,5 @@ def probe_report(X_tr, y_tr, X_val, y_val, X_te, y_te, groups_tr=None, seed=2026
 
 __all__ = ["C_GRID", "N_BINS", "eligible_rows", "calibration", "binary_metrics",
            "select_threshold", "fit_linear_probe", "evaluate", "hard_metrics", "baselines",
-           "shuffled_label_probe", "out_of_fold", "factqa_metrics", "report_fact_metrics",
+           "shuffled_label_probe", "select_C_by_cv", "out_of_fold", "factqa_metrics", "report_fact_metrics",
            "probe_report"]
