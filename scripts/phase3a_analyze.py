@@ -105,6 +105,14 @@ def report_block(run):
     out["mean_words"] = _mean([len(h.split()) for h in hyps])
     out["mean_reference_words"] = _mean([len(r.split()) for r in refs])
     out["abstention_rate"] = _mean([int(VD.is_abstention(h)) for h in hyps])
+    # the abstention rule mixes two things: a generation that states nothing (a bare
+    # exam header) and a normal report without a rule-parsable condition mention
+    words = [len(h.split()) for h in hyps]
+    out["abstention_split"] = {
+        "shorter_than_10_words": _mean([int(w < 10) for w in words]),
+        "shorter_than_min_words": _mean([int(w < VD.MIN_REPORT_WORDS) for w in words]),
+        "no_condition_mention_parser": _mean([int(w >= VD.MIN_REPORT_WORDS and VD.is_abstention(h))
+                                              for w, h in zip(words, hyps)])}
     out["length_ratio"] = (out["mean_words"] / out["mean_reference_words"]) if out["mean_reference_words"] else None
     out["nlg"] = {k: v for k, v in nlg_metrics(hyps, refs).items() if k in ("bleu_4", "meteor", "rouge_l", "cider", "unavailable")}
     fm = fact_metrics(hyps, refs)
