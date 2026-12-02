@@ -44,7 +44,8 @@ from factroute.utils.config import load_config, resolve_paths, path_for, output_
 from factroute.utils.provenance import run_identity, write_json  # noqa: E402
 from factroute.data.schemas import FactRecord, fact_source_distribution  # noqa: E402
 from factroute.data.fact_extractor import read_fact_cache  # noqa: E402
-from factroute.data import label_semantics as LS  # noqa: E402
+from factroute.data import label_semantics as LS
+from factroute.data import subsets as SB  # noqa: E402
 from factroute.data.report_parser import PARSER_VERSION  # noqa: E402
 from factroute import constants as C  # noqa: E402
 
@@ -184,7 +185,18 @@ def m3_features(args):
 SPLITS = ("train", "val", "test")
 
 
+def _split_studies_files(values):
+    out = {}
+    for v in values or []:
+        split, _, path = v.partition("=")
+        if not path or split not in SPLITS:
+            raise SystemExit(f"--studies-file expects SPLIT=PATH with SPLIT in {SPLITS}: {v!r}")
+        out[split] = path
+    return out
+
+
 def m3_layers(args):
+    args.studies_file = _split_studies_files(args.studies_file)
     """Layer-wise frozen features for probes (task C) -> one keyed cache under
     <outputs_root>/probes/. Keys: {feature}|{split}; question-specific features
     carry their own row ids ({ids}|{feature}|{split}) because they exist only
@@ -208,15 +220,32 @@ def m3_layers(args):
     extractor = LF.StudyFeatureExtractor(backbone, pooling=args.pooling)
     prep = LF.preprocessing_config(backbone.processor)
     ckpt = LF.checkpoint_identity(model_dir, args.adapter)
+    subsets = getattr(args, "studies_file", None) or {}          # Phase 3A: frozen subsets per split
+    subset_shas = {}
+    for split, sub_path in subsets.items():
+        _, subset_shas[split] = SB.read_manifest(sub_path)       # hash-verified
+    limit = args.limit if (args.limit is not None or subsets) else 2
     key = LF.cache_key(args.dataset, ckpt, LF.DEPTH_FRACTIONS, args.pooling, prep, obs,
-                       scope={"limit_per_split": args.limit,
+                       scope={"limit_per_split": limit,
                               "question_features": bool(args.question_features),
-                              "reports": bool(args.reports)})
+                              "reports": bool(args.reports),
+                              "subsets": subset_shas})            # different studies -> different cache
 
     arrays, generated = {}, []
     counts = {}
-    for split in SPLITS:
-        entries = load_manifest(processed_dir(cfg, args.dataset), split)[:args.limit]
+    # with frozen subsets only those splits are read (Phase 3A: never the test split)
+    splits = [sp for sp in SPLITS if not subsets or sp in subsets]
+    for split in splits:
+        pool = load_manifest(processed_dir(cfg, args.dataset), split)
+        if subsets.get(split):
+            rows, _ = SB.read_manifest(subsets[split])
+            by_id = {e.study_id: e for e in pool}
+            missing = [r["study_id"] for r in rows if r["study_id"] not in by_id]
+            if missing or any(r["split"] != split for r in rows):
+                raise SystemExit(f"studies file for {split} holds {len(missing)} foreign studies")
+            entries = [by_id[r["study_id"]] for r in rows][:limit]   # the frozen order
+        else:
+            entries = pool[:limit]
         ids, pats = [], []
         ys = {c: [] for c in C.CONDITIONS}
         feats = {}
@@ -228,6 +257,7 @@ def m3_layers(args):
             feats[name]["ids"].append(study_id)
 
         n_missing = 0
+        split_t0 = time.time()
         for e in entries:
             try:
                 images = [Image.open(p).convert("RGB") for p in e.image_paths]
@@ -261,8 +291,9 @@ def m3_layers(args):
                 report_codes[c].append(1 if any(m["polarity"] == "present" for m in found)
                                        else 0 if any(m["polarity"] == "absent" for m in found)
                                        else -1)                 # -1: not stated (abstention)
-            if len(ids) % 5 == 0:
-                print(f"[m3-layers] {split}: {len(ids)} studies")
+            if len(ids) % 5 == 0 or len(ids) == len(entries):
+                print(f"[m3-layers] {split}: {len(ids)} studies | {(time.time() - split_t0) / len(ids):.2f} "
+                      f"s per study", flush=True)
         counts[split] = {"n_studies": len(ids), "n_missing_images": n_missing}
         arrays[f"study_ids|{split}"] = np.array(ids)
         arrays[f"patient_ids|{split}"] = np.array(pats)
@@ -275,6 +306,8 @@ def m3_layers(args):
                 arrays[f"ids|{name}|{split}"] = np.array(d["ids"])
     meta = {"cache_format": "layers-v1", "cache_key": key, "counts": counts,
             "extractor": extractor.spec(),
+            "subsets": {k: {"file": v, "sha256": subset_shas[k]} for k, v in subsets.items()},
+            "label": "PILOT_ONLY" if subsets else None,
             "label_markers": {"1": "positive", "0": "explicit negative",
                               str(LABEL_BLANK): "masked"},
             "report_fact_codes": {"1": "asserted present", "0": "explicitly negated",
@@ -282,7 +315,8 @@ def m3_layers(args):
             "created": time.strftime("%F %T"), **run_identity(f"configs/datasets/{args.dataset}.yaml",
                                                               cfg, cfg["repo_root"])}
     probes_dir = output_dir(cfg, "probes")
-    out = os.path.join(probes_dir, LF.cache_filename(args.dataset, key["sha1"]))
+    out = (getattr(args, "out_name", None) and os.path.join(probes_dir, args.out_name)) or \
+        os.path.join(probes_dir, LF.cache_filename(args.dataset, key["sha1"]))
     if os.path.exists(out):
         print(f"[m3-layers] WARNING: overwriting an existing cache with the same key: {out}")
     np.savez_compressed(out, meta=json.dumps(meta, default=str), **arrays)
@@ -501,13 +535,17 @@ def main():
     p3.add_argument("-g", "--gpu", default=None)
     pl = sub.add_parser("m3-layers", help="layer-wise frozen features for probes (task C)")
     pl.add_argument("--dataset", default="mimic_cxr", choices=["mimic_cxr", "iu_xray"])
-    pl.add_argument("--limit", type=int, default=2, help="first N studies PER SPLIT (smoke default)")
+    pl.add_argument("--limit", type=int, default=None,
+                    help="first N studies PER SPLIT (default 2 without --studies-file; no limit with)")
     pl.add_argument("--pooling", default="mean", choices=["mean", "max"])
     pl.add_argument("--conditions", default="all",
                     help="comma-separated observations for the question-specific features")
     pl.add_argument("--adapter", default=None, help="adapter directory (checkpoint identity)")
     pl.add_argument("--no-question-features", dest="question_features", action="store_false",
                     help="extract only the question-independent stages")
+    pl.add_argument("--studies-file", action="append", default=None, metavar="SPLIT=PATH",
+                    help="frozen subset manifest of one split (Phase 3A); repeatable; replaces --limit")
+    pl.add_argument("--out-name", default=None, help="file name of the cache (default: key-based)")
     pl.add_argument("--reports", action="store_true",
                     help="also generate one report per study (report-derived fact codes)")
     pl.add_argument("--max-new-tokens", type=int, default=128)
