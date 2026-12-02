@@ -317,6 +317,10 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
                "uncertain_reference_facts": uncertain_reference_block(r["records"]),
                "levels": {c: fs.level(lb, c, n_boot=n_boot, seed=seed) for c in DY.CONTROLS},
                "levels_raw_loglik": {c: fs.level(lb, c, kind="logp_raw", n_boot=n_boot, seed=seed)["V"] for c in DY.CONTROLS},
+               # descriptive supplement in probability units: A, B, V as mean p(reference)
+               "levels_probability": {c: fs.level(lb, c, kind="p_ref", n_boot=n_boot, seed=seed) for c in DY.CONTROLS},
+               "V_probability_by_reference": {c: fs.strata(lambda m, c=c: fs.level(lb, c, kind="p_ref", mask=m, n_boot=n_boot, seed=seed)["V"])
+                                              for c in DY.CONTROLS},
                "V_by_reference": {c: fs.strata(lambda m, c=c: fs.level(lb, c, mask=m, n_boot=n_boot, seed=seed)["V"])
                                   for c in DY.CONTROLS},
                "V_per_observation": {c: fs.per_observation(lambda m, c=c: fs.level(lb, c, mask=m, n_boot=n_boot, seed=seed)["V"])
@@ -360,6 +364,7 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
         out["checkpoints"][lb] = blk
     order = sorted(runs, key=lambda lb: steps[lb])
     out["contrasts"] = []
+    out["contrasts_probability"] = []      # same contrasts in probability units (descriptive)
     out["pair_discrimination_contrasts"] = []
     out["disturbance_contrasts"] = []
     out["report_contrasts"] = []
@@ -383,6 +388,9 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
                 "logp_yes_norm": {c: DY.disturbance_contrast(selected_runs[a]["records"], selected_runs[b]["records"],
                                                              c, n_boot=n_boot, seed=seed, kind="logp_yes_norm")
                                   for c in DY.ALL_CONTROLS}}
+        out["contrasts_probability"].append({
+            "label0": a, "label1": b,
+            **{c: fs.contrast(a, b, c, kind="p_ref", n_boot=n_boot, seed=seed) for c in DY.CONTROLS}})
         out["disturbance_contrasts"].append(dcon)
         out["report_contrasts"].append(_report_contrast(selected_runs[a], selected_runs[b],
                                                         entries_by_study, n_boot=n_boot, seed=seed))
