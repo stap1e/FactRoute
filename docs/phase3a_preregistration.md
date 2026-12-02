@@ -333,9 +333,15 @@ benchmark could not show this; no process of another project was involved.
 11:41 UTC on, another process was editing and committing in the shared
 working tree. To keep every run on a clean revision, all GPU runs since then
 execute from a detached git worktree
-(`<outputs_root>/phase3a/code/phase3a_runs`: `0dd61be` for the checks and the
-B0 re-run, `a76125a` for the evaluations of steps 313–938 and the start of the
-final-checkpoint extraction, `2fba5a9` from 13:40 UTC). Between these
+(`<outputs_root>/phase3a/code/phase3a_runs`: `0dd61be` for the test suite, the
+first consistency attempt and the label-batch check; the B0 re-run started at
+`0dd61be` at 11:44:13 UTC and ended at `a76125a` at 11:45:03 UTC — the worktree
+was re-pinned at 11:44:40, and the two revisions differ only by the consistency
+script's collator argument, which the evaluation path does not use; `a76125a`
+for the evaluations of steps 313 and 625 and the starts of step 938 and of the
+final-checkpoint extraction; `2fba5a9` from 13:29 UTC for the ends of step 938,
+step 1,250 and the final-checkpoint extraction and for the two same-batch
+generation runs; sentence corrected in A6). Between these
 revisions only analysis scripts, tests, docs and two helpers the evaluation
 and extraction paths do not call were changed (`git diff` per step in the
 reports). The pretrained-model feature extraction (10:03–13:21 UTC) ran from
@@ -371,3 +377,42 @@ reports of those studies state (definite facts of the evaluation sheet). The
 block was not preregistered; it is descriptive, it does not use the rule
 parser, and no decision in the final report depends on it. One unit test was
 added; the analysis is re-run from the commit that holds it.
+
+**A6 — 2026-12-02 16:45 UTC: analysis additions made after launch, recorded
+together.** Five changes to the analysis were made after the first evaluation
+results existed and are not in §5–§6. None removes or alters a preregistered
+metric; each is labelled a supplement or descriptive in the outputs.
+
+* *Same-batch generation for the monitoring population* (`790965f`, 09:07
+  UTC, decided before any post-training evaluation ran; two extra
+  generation + CheXbert runs, 0.48 GPU-h). §5 said the monitoring-subset
+  reports at 0 % and 100 % would be read from the endpoint runs. Because
+  bf16 greedy decoding is not batch-invariant and the endpoint batches
+  contain non-monitoring studies, the paired report contrasts on the
+  monitoring subset use dedicated runs whose decoding batches are identical
+  at every checkpoint. The endpoint report contrast (M1) is unaffected.
+* *Probability-unit supplement* (`8cc93ac`): A, B, V and their contrasts
+  also as mean probabilities of the reference answer, after the first
+  monitoring results showed that V_t in nats falls with the answer
+  sharpness. Descriptive.
+* *Accuracy-based image advantage* (`7cbcb06`): accuracy with the correct
+  image minus accuracy under the control, per checkpoint and per contrast;
+  free of answer sharpness. Supplement.
+* *Abstention split* (`0ff8f07`): the preregistered abstention rate split
+  into "shorter than 10 words" and "no rule-parsable condition mention",
+  because it mixes a bare examination header with a normal report.
+  Descriptive.
+* *Post-hoc checks around the header-only outputs* (`9abf946`): the CheXbert
+  differences of a report contrast also as point estimates without the
+  studies whose output stops after the examination header in either
+  checkpoint. Descriptive.
+* *Superseded analysis run*: an execution at `6ea1a95` wrote the
+  per-checkpoint blocks of the last checkpoint only (a regression introduced
+  with A5's block). Fixed in `9abf946` with a regression test; no reported
+  number comes from it. The sentence of A3 on the B0 re-run's revision is
+  corrected above to what the run's own `summary.json` records.
+* *Superseded states file*: the first candidate-type file of the pretrained
+  model (`step0000_states.json`) was written while the tree carried the
+  uncommitted change that became `73be2af` (`43be5c7-dirty`); it is kept
+  under a `_superseded` name and the file is re-created from the clean
+  revision before any number is taken from it.

@@ -213,3 +213,28 @@ def test_analyse_population_writes_one_checkpoint_block_per_run():
         assert sorted(res["checkpoints"]) == ["t0", "t1", "t2"]
         assert all(res["checkpoints"][lb]["records"] > 0 for lb in runs)
         assert all(res["checkpoints"][lb]["report"]["status"] == "NOT_AVAILABLE" for lb in runs)
+
+
+def test_report_contrast_reports_the_chexbert_change_without_header_only_outputs():
+    import importlib.util
+    from conftest import make_entry
+    spec = importlib.util.spec_from_file_location("phase3a_analyze", "scripts/phase3a_analyze.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    entries = {f"s{i}": make_entry(patient=f"p{i}", study=f"s{i}") for i in range(6)}
+    ref_vec = [1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pred = [1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+    def run(preds, texts):
+        return {"label": "x", "report_losses": [],
+                "clin": [{"pred": p, "ref": ref_vec} for p in preds],
+                "gens": [{"study_id": s, "prediction": t, "reference": "x"} for s, t in zip(entries, texts)]}
+
+    header = "Portable AP upright chest film ___ at 10:55 is submitted."
+    ra = run([pred] * 6, ["findings"] * 6)
+    rb = run([[0] * 14] + [pred] * 5, [header] + ["findings"] * 5)
+    rc = mod._report_contrast(ra, rb, entries, n_boot=20, seed=2026)
+    wo = rc["chexbert_diff_without_header_only"]
+    assert wo["status"] == "POST_HOC_DESCRIPTIVE" and wo["n_excluded"] == 1 and wo["n_studies"] == 5
+    assert wo["macro_f1"] == pytest.approx(0.0, abs=1e-12)     # the remaining studies are identical
+    assert rc["chexbert_macro_f1_diff"]["mean"] < 0.0          # with the header-only study the F1 falls

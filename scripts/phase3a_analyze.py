@@ -299,6 +299,15 @@ def _report_contrast(run_a, run_b, entries_by_study, n_boot=2000, seed=2026):
         rf = np.asarray([ca[s]["ref"] for s in common], dtype=int)
         prf_a = binarised_prf(pa, rf)
         prf_b = binarised_prf(pb, rf)
+        # post-hoc (addendum A5): the same point differences without the studies whose
+        # output stops after the examination header in either checkpoint
+        hdr = [i for i, s in enumerate(common) if _header_only(ga[s]["prediction"]) or _header_only(gb[s]["prediction"])]
+        keep = [i for i in range(len(common)) if i not in set(hdr)]
+        prf_a0, prf_b0 = binarised_prf(pa[keep], rf[keep]), binarised_prf(pb[keep], rf[keep])
+        out["chexbert_diff_without_header_only"] = {
+            "status": "POST_HOC_DESCRIPTIVE", "n_excluded": len(hdr), "n_studies": len(keep),
+            "macro_f1": float(prf_b0["macro_f1"] - prf_a0["macro_f1"]),
+            "micro_f1": float(prf_b0["micro_f1"] - prf_a0["micro_f1"])}
         from factroute.evaluation.clinical_metrics import MAIN_OBSERVATIONS
 
         def _prf_from_counts(tp_c, fp_c, fn_c):
