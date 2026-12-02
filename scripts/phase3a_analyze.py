@@ -227,7 +227,7 @@ def per_observation_classification(records, condition=DY.CORRECT):
 
 
 def uncertain_reference_block(records):
-    """Separate block for UNCERTAIN-referenced facts (preregistration 搂7:
+    """Separate block for UNCERTAIN-referenced facts (preregistration §7:
     never merged into definite-fact accuracy, V or contrasts)."""
     sel = [r for r in records if r["reference"] == "UNCERTAIN"]
     by_cond = {}
@@ -247,7 +247,7 @@ def uncertain_reference_block(records):
             "mean_logp_uncertain_norm": _mean(lp_u),
         }
     return {
-        "note": "UNCERTAIN-referenced facts kept strictly separate from definite (YES/NO) facts (preregistration 搂7)",
+        "note": "UNCERTAIN-referenced facts kept strictly separate from definite (YES/NO) facts (preregistration §7)",
         "by_condition": by_cond,
     }
 
