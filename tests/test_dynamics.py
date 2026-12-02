@@ -192,3 +192,24 @@ def test_report_block_concentration_counts_header_only_outputs_by_view():
     assert mod.report_block({"gens": gens, "clin": None})["concentration"]["header_only"]["studies_by_view"] is None
     assert mod._header_only("Portable supine chest radiograph ___ at 13:13 is submitted.")
     assert not mod._header_only("Portable AP chest film ___ at 10:55 is submitted. The lungs are clear.")
+
+
+def test_analyse_population_writes_one_checkpoint_block_per_run():
+    """Regression: the per-checkpoint block must be built for every run, with and
+    without the study table that feeds the post-hoc concentration block."""
+    import importlib.util
+    from conftest import make_entry
+    spec = importlib.util.spec_from_file_location("phase3a_analyze", "scripts/phase3a_analyze.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    studies = sorted({r["study_id"] for r in _records(1)})
+    patients = {r["study_id"]: r["patient_id"] for r in _records(1)}
+    runs = {lb: {"label": lb, "records": _records(1, shift=0.1 * k), "report_losses": [], "gens": None,
+                 "clin": None, "summary": {}, "studies": studies}
+            for k, lb in enumerate(("t0", "t1", "t2"))}
+    for entries in (None, {s: make_entry(patient=patients[s], study=s) for s in studies}):
+        res, _ = mod.analyse_population(runs, {"t0": 0.0, "t1": 0.5, "t2": 1.0}, None, "synthetic",
+                                        n_boot=20, seed=2026, entries_by_study=entries)
+        assert sorted(res["checkpoints"]) == ["t0", "t1", "t2"]
+        assert all(res["checkpoints"][lb]["records"] > 0 for lb in runs)
+        assert all(res["checkpoints"][lb]["report"]["status"] == "NOT_AVAILABLE" for lb in runs)

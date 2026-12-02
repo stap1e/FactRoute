@@ -366,11 +366,11 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
         for rec in r["records"]:
             if rec["condition"] == DY.CORRECT:
                 facts_by_study.setdefault(rec["study_id"], {})[rec["observation"]] = rec["reference"]
-    if views_by_study is not None:
-        for lb, r in selected_runs.items():
+        if views_by_study is not None:
             for g in r["gens"] or []:
                 if g["study_id"] in entries_by_study:
                     views_by_study[g["study_id"]] = entries_by_study[g["study_id"]].views
+    for lb, r in selected_runs.items():
         pdisc = DY.pair_discrimination(r["records"], n_boot=n_boot, seed=seed)
         blk = {"fraction_of_training": steps[lb], "records": len(r["records"]),
                "report_source": r.get("report_source", "this run's generation"),
