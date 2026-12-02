@@ -163,8 +163,9 @@ Mean absolute change of p(YES) on the **non-target** observations of a study
 when its image is replaced: no image 0.460 [0.430, 0.489]; constant image
 0.350 [0.318, 0.380]; random image 0.159 [0.125, 0.195]; matched opposite
 image 0.189 (clustered interval degenerate: [0.000, 0.191]). Swapping in a
-label-matched opposite image moves the non-target answers less than a
-random image does, as the matching intends, but not to zero.
+label-matched opposite image moves the non-target answers much less than
+no-image or constant-image controls (0.189 vs 0.460 / 0.350), but slightly
+more than a random image (0.189 vs 0.159) — far from zero.
 
 ### 2.6 Calibration and uncertainty
 

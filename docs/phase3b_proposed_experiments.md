@@ -32,7 +32,9 @@ weights** — the counterfactual ranking objective is not part of B5 and must
 not be added to it silently.
 
 Measured unit costs (one RTX 4090, bf16, gradient checkpointing, LoRA
-setting A, batch 1): report instance ≈ 0.60 s (pilot log, single image);
+setting A, batch 1): report instance **0.569 s** (completed B1 pilot:
+9.10 s/step, 75.35 supervised tokens/report = 1,507,015 tokens, 3.24 GPU-h
+for 20,000 single-image studies, peak 10,716 MiB);
 two-image rank item and four-image align group only roughly known from the
 Phase-2 smokes (0.6–1.2 s and ≈ 3.5 s, peaks 18.4 GB and 22.3 GB).
 
@@ -142,3 +144,38 @@ confirmatory claim.
 * Test split untouched throughout Phase 3B pilots.
 * Arms are never compared across different training populations; the pilot
   manifest is the common reference population.
+## 9. Phase 3A calibration update and gating for Stage B
+
+Incorporated after completion of the single-seed B1 pilot (`docs/phase3a_final_decision.md`):
+
+* **Measured baseline budget**: B1 1-epoch pilot on the frozen 20,000-study
+  manifest consumed **3.24 GPU-h** (1,250 steps, 20,000 images, 1,507,015
+  supervised tokens, 0.569 s/instance). At this measured rate, Protocol-1
+  single-seed projections on the same manifest are ≈ 6.2 GPU-h for B2 (2,416
+  steps), ≈ 7.0–9.0 GPU-h per CF arm (2,728 steps), and ≈ 7.1 GPU-h for
+  B1-Extended at 2,728 steps (≈ 43,642 studies).
+* **Primary visual endpoints updated by Phase 3A**: because B1 softens answer
+  probabilities (mean confidence 0.976 → 0.769), log-probability `V_t` and
+  `D_t` conflate visual selectivity with calibration shift. Stage B primary
+  visual endpoints should therefore lead with **accuracy-based image
+  advantage** (correct image minus no-image / constant / random controls),
+  **direct Fact QA accuracy** (overall + explicit-negative stratum), and
+  **matched-pair pairwise discrimination accuracy** alongside **non-target
+  disturbance**, keeping `V_t` and `D_t` as secondary likelihood diagnostics.
+* **Prerequisites before launching Stage B auxiliary arms**:
+  1. Replicate B1 across at least two additional seeds (e.g., 1024, 3407;
+     ≈ 3.3 GPU-h each) on the same 20,000-study manifest to measure seed
+     variance.
+  2. Diagnose B1's two observed generation failure modes on the cached
+     outputs (CPU-only): AP-only header-only termination (8.5 % of full val,
+     96/605 AP vs 0/526 PA) and stock-text concentration (36.3 % of full val
+     in top-3 strings).
+  3. Authorise evaluation-only independent image truth (VinDr-CXR PA test
+     set, `docs/phase3a_independent_visual_evaluation_plan.md`) so visual
+     claims are not restricted to report-derived CheXpert labels.
+  4. Apply the H3 feasibility fallback (`docs/phase3a_statistical_feasibility.md`
+     §8): evaluate **overall** supervision effects (B1 / B1-Extended / B2 /
+     CF-Random / CF-Matched / CF-Shuffle) without making a selective-repair
+     (M4) or adaptive-routing claim until an adequately powered mechanism
+     cohort exists. B5 remains deferred and preserves its original definition
+     (Report + Fact + Alignment + Verification — no counterfactual ranking).
