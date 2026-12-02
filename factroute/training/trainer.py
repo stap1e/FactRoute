@@ -24,15 +24,19 @@ very end of training is never stepped.
 import json
 import math
 import os
+import time
+from collections import Counter
 
 import torch
 
+from ..constants import IGNORE_INDEX
 from ..utils.logging import get_logger, JsonlLogger
 from ..losses.report_loss import weighted_report_loss
 from .callbacks import CSVLogger, GradNormTracker, MemoryRecorder, now
 from .checkpoint import save_checkpoint, load_checkpoint, save_snapshot
 
-CSV_FIELDS = ["time", "epoch", "step", "loss", "lr", "grad_norm", "peak_gpu_mb"]
+CSV_FIELDS = ["time", "epoch", "step", "loss", "lr", "grad_norm", "peak_gpu_mb",
+              "sup_tokens", "images", "elapsed_s"]
 
 
 def build_optimizer(model, cfg):
@@ -105,6 +109,12 @@ class Trainer:
         # optional adapter-only snapshots for evaluation along training (M0
         # training dynamics); 0 = off. Never used for resume.
         self.snapshot_every = int(training_cfg.get("snapshot_every_steps", 0))
+        # explicit optimizer steps to snapshot (e.g. 25 / 50 / 75 / 100 % of a run)
+        self.snapshot_steps = sorted({int(x) for x in training_cfg.get("snapshot_steps", [])})
+        self.t_start = time.time()
+        self.totals = Counter()                 # sup_tokens / images / instances over the whole run
+        self.instances_by_stream = Counter()
+        self.nonfinite_grad_norms = 0
         self.num_workers = int(training_cfg.get("num_workers", 2))
         self.csv = CSVLogger(os.path.join(out_dir, "training_log.csv"), CSV_FIELDS,
                              append=bool(resume_dir))
@@ -184,6 +194,9 @@ class Trainer:
     def _optimizer_step(self):
         params = self.backbone.trainable_parameters()
         grad_norm = float(torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm))
+        if not math.isfinite(grad_norm):        # a finite loss can still carry a broken gradient
+            self.nonfinite_grad_norms += 1
+            self.logger.warning("non-finite gradient norm %r at step %d", grad_norm, self.global_step + 1)
         self.gradnorm.record(grad_norm, self.backbone.gradient_norm_by_module)   # before zero_grad
         self.optimizer.step()
         self.scheduler.step()
@@ -203,6 +216,7 @@ class Trainer:
         self.backbone.model.train()
         running, in_window = 0.0, self.global_micro % self.accum
         window = {}                       # stream -> [sum of weighted losses, micro-batches]
+        step_sup = step_img = 0           # supervised tokens / images of the current accumulation window
         for epoch in range(self.epoch, int(self.cfg["epochs"])):
             skip = self.batch_in_epoch if epoch == self.epoch else 0
             self.epoch, self.batch_in_epoch = epoch, skip
@@ -212,9 +226,19 @@ class Trainer:
                 loss = self._forward_loss(batch)
                 (loss / self.accum).backward()
                 running += float(loss.detach())
-                acc = window.setdefault(self.stream_of(batch), [0.0, 0])
+                stream = self.stream_of(batch)
+                acc = window.setdefault(stream, [0.0, 0])
                 acc[0] += float(loss.detach())
                 acc[1] += 1
+                # what this micro-batch exposed: supervised target tokens and images shown
+                sup = int((batch["labels"] != IGNORE_INDEX).sum()) if torch.is_tensor(batch.get("labels")) else 0
+                n_img = int(batch["pixel_values"].shape[0]) if torch.is_tensor(batch.get("pixel_values")) else 0
+                n_inst = len(batch["tasks"]) if batch.get("tasks") else 1
+                self.totals["sup_tokens"] += sup
+                self.totals["images"] += n_img
+                self.totals["instances"] += n_inst
+                self.instances_by_stream[stream] += n_inst
+                step_sup, step_img = step_sup + sup, step_img + n_img
                 in_window += 1
                 self.global_micro += 1
                 self.batch_in_epoch += 1
@@ -226,15 +250,22 @@ class Trainer:
                 mean_loss = round(running / self.accum, 5)
                 by_stream = {k: round(s / n, 5) for k, (s, n) in sorted(window.items())}
                 window = {}
+                elapsed = round(time.time() - self.t_start, 1)
                 self.csv.log(time=now(), epoch=epoch, step=self.global_step,
                              loss=mean_loss, lr=lr, grad_norm=round(grad_norm, 5),
-                             peak_gpu_mb=self.mem.peak)
+                             peak_gpu_mb=self.mem.peak, sup_tokens=step_sup, images=step_img,
+                             elapsed_s=elapsed)
                 self.jlog.log("train_step", epoch=epoch, step=self.global_step, loss=mean_loss,
-                              lr=lr, grad_norms=self.gradnorm.last, loss_by_stream=by_stream)
+                              lr=lr, grad_norms=self.gradnorm.last, loss_by_stream=by_stream,
+                              sup_tokens=step_sup, images=step_img, elapsed_s=elapsed,
+                              instances_by_stream=dict(self.instances_by_stream))
                 running, in_window = 0.0, 0.0
+                step_sup = step_img = 0
                 if self.save_every and self.global_step % self.save_every == 0:
                     self._save("latest", epoch)
                 if self.snapshot_every and self.global_step % self.snapshot_every == 0:
+                    save_snapshot(self.out_dir, self.backbone, self.global_step)
+                if self.global_step in self.snapshot_steps:
                     save_snapshot(self.out_dir, self.backbone, self.global_step)
             # a partial window at an epoch boundary keeps accumulating into the next epoch
         self._save("final", self.epoch, pending_micro=in_window)
@@ -242,7 +273,16 @@ class Trainer:
         summary = {"optimizer_steps": self.global_step, "micro_batches": self.global_micro,
                    "epochs": int(self.cfg["epochs"]), "n_truncated": self.n_truncated,
                    "unstepped_partial_micro": in_window, "seed": self.seed,
-                   "resumed_from": self.resume_dir}
+                   "resumed_from": self.resume_dir,
+                   # exposure and stability bookkeeping (nothing here changes the optimisation)
+                   "wall_seconds": round(time.time() - self.t_start, 1),
+                   "sup_tokens": self.totals["sup_tokens"], "images": self.totals["images"],
+                   "instances_by_stream": dict(self.instances_by_stream),
+                   "nonfinite_grad_norms": self.nonfinite_grad_norms,
+                   "snapshots": sorted(self.snapshot_steps), "skipped_batches": 0,
+                   "note": "the loop has no skip path: a non-finite loss raises and ends the run "
+                           "without this summary; wall_seconds and the exposure totals count from "
+                           "process start, so a resumed run reports its own part only"}
         with open(os.path.join(self.out_dir, "training_summary.json"), "w") as f:
             json.dump(summary, f, indent=1)
         self.jlog.log("train_end", **summary)

@@ -1,0 +1,15 @@
+method: b1_report_sft
+# Phase 3A baseline calibration pilot (PILOT_ONLY): the ORIGINAL B1 report SFT
+# (no auxiliary loss), LoRA setting A, on the frozen patient-aware 20,000-study
+# training manifest (scripts/build_subset_manifest.py, passed with
+# --studies-file). Exactly ONE epoch: the cosine schedule is built from the
+# total step count, so this run is never extended to more epochs.
+task: report_sft
+inherit_base: configs/baselines/b1_report_sft.yaml
+dataset: mimic_cxr
+training:
+  epochs: 1
+  # adapter-only snapshots at 25 / 50 / 75 / 100 % of 1,250 optimizer steps
+  # (20,000 instances / accumulation 16; halves rounded up); the 0 % state is
+  # the pretrained model without adapter. Logged, never selected.
+  snapshot_steps: [313, 625, 938, 1250]

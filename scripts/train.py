@@ -106,6 +106,10 @@ def main():
     ap.add_argument("-c", "--config", required=True)
     ap.add_argument("--overfit", type=int, default=None)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--studies-file", default=None,
+                    help="frozen study-subset manifest (JSONL from scripts/build_subset_manifest.py): "
+                         "train on exactly these studies, in its order; its SHA-256 is verified and "
+                         "recorded. Not combinable with --overfit / --limit")
     ap.add_argument("--resume", default=None, help="checkpoint dir (ckpt_latest / ckpt_final)")
     ap.add_argument("--allow-unaudited-spans", action="store_true",
                     help="M2 arm E only: permit token masking although the sentence evidence "
@@ -124,7 +128,29 @@ def main():
     split = "train"
 
     entries = load_manifest(processed_dir(cfg, dataset), split)
-    if args.overfit:
+    subset = None
+    if args.studies_file:
+        from factroute.data import subsets as SB
+        if args.overfit or args.limit:
+            raise SystemExit("--studies-file cannot be combined with --overfit / --limit")
+        rows, subset_sha = SB.read_manifest(args.studies_file)
+        wrong = sorted({r["split"] for r in rows} - {split})
+        if wrong:
+            raise SystemExit(f"{args.studies_file} holds studies of splits {wrong}: training reads "
+                             f"the '{split}' split only")
+        by_id = {e.study_id: e for e in entries}
+        missing = [r["study_id"] for r in rows if r["study_id"] not in by_id]
+        if missing:
+            raise SystemExit(f"{args.studies_file}: {len(missing)} studies are not in the {dataset} "
+                             f"{split} manifest (first {missing[:3]})")
+        if len({r["study_id"] for r in rows}) != len(rows):
+            raise SystemExit(f"{args.studies_file}: duplicate study ids")
+        entries = [by_id[r["study_id"]] for r in rows]          # the frozen order
+        subset = {"file": args.studies_file, "sha256": subset_sha, "n_studies": len(rows),
+                  "n_patients": len({r["patient_id"] for r in rows})}
+        print(f"[train] frozen subset {os.path.basename(args.studies_file)}: {len(rows)} studies "
+              f"from {subset['n_patients']} patients, sha256 {subset_sha}")
+    elif args.overfit:
         entries = entries[:args.overfit]
     elif args.limit:
         entries = entries[:args.limit]
@@ -191,7 +217,8 @@ def main():
                          "stream kind; streams mix through gradient accumulation)")
     ds = dataset_cls([with_target(i) for i in instances])
     run_id = f"seed{seed}" + ("_overfit" + str(args.overfit) if args.overfit else "") \
-        + ("_limit" + str(args.limit) if args.limit and not args.overfit else "")
+        + ("_limit" + str(args.limit) if args.limit and not args.overfit else "") \
+        + ("_" + os.path.splitext(os.path.basename(args.studies_file))[0] if subset else "")
     out = output_dir(cfg, dataset, cfg.get("method", task), run_id)
     meta_path = os.path.join(out, "run_meta.json")
     if os.path.exists(meta_path) and not args.resume and not args.overfit:
@@ -211,6 +238,8 @@ def main():
         "dataset": dataset, "task": task, "split": split, "seed": seed,
         "method": cfg.get("method", task), "run_id": run_id,
         "overfit": args.overfit, "limit": args.limit, "resumed_from": args.resume,
+        "studies_subset": subset,          # frozen patient-aware manifest (Phase 3A) or None
+        "training_cfg": {k: tcfg[k] for k in sorted(tcfg) if k != "loss_weights"},
         "trainable_parameters": n_params, "total_parameters": total,
         "trainable_ratio": round(n_params / total, 6),
         "lora_setting": lora_cfg.get("setting", "A"), "lora_rank": lora_cfg.get("rank", 16),

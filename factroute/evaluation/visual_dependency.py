@@ -151,6 +151,9 @@ def build_conditions(entry, pool, pairs=None, conditions=CONDITIONS, seed=2026,
                "image_study_id": source_entry.study_id if source_entry else None,
                "image_patient_id": source_entry.patient_id if source_entry else None,
                "image_fingerprints": [fingerprint(i) for i in imgs],
+               # file paths of the shown images ([] for the synthetic neutral frame): lets a
+               # fixed evaluation sheet (evaluation.monitor) re-load exactly these pixels
+               "image_paths": list(source_entry.image_paths) if source_entry else [],
                "limitation": LIMITATIONS.get(name), **extra}
         out.append(rec)
         return rec
