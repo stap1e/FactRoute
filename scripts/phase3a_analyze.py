@@ -101,6 +101,7 @@ def report_block(run):
     refs = [g["reference"] for g in gens]
     out["mean_words"] = _mean([len(h.split()) for h in hyps])
     out["mean_reference_words"] = _mean([len(r.split()) for r in refs])
+    out["abstention_rate"] = _mean([int(VD.is_abstention(h)) for h in hyps])
     out["length_ratio"] = (out["mean_words"] / out["mean_reference_words"]) if out["mean_reference_words"] else None
     out["nlg"] = {k: v for k, v in nlg_metrics(hyps, refs).items() if k in ("bleu_4", "meteor", "rouge_l", "cider", "unavailable")}
     fm = fact_metrics(hyps, refs)
