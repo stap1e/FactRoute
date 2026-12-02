@@ -303,7 +303,8 @@ benchmark could not show this; no process of another project was involved.
   cached components are read and only CheXbert is computed. Its summary
   therefore combines two commits (score / loss / generation at `70ebb78`,
   CheXbert at `c6c4fd9`); between them the scoring path differs only by the
-  additive, uncalled `MedGemmaBackbone.frozen_path_digest`.
+  additive `MedGemmaBackbone.frozen_path_digest`, which the evaluation
+  driver never calls.
 * All post-training evaluations run on `c6c4fd9`. Cost: the failed attempt
   used 1.62 GPU-h, every result of which is kept; the re-run needs about
   0.05 GPU-h.
