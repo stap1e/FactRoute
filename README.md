@@ -124,3 +124,12 @@ numbers of the 40-study probe plumbing run:
 `docs/layerwise_probe_40study_smoke_results.md`.
 Result ledger (frozen table structure, artifact-cited numbers only):
 `experiments/RESULTS.md`.
+Phase 3A pilot (2026-12-02; one seed, one epoch on 20,000 studies; PILOT_ONLY,
+no hypothesis tested): `docs/phase3a_preregistration.md` (with addenda),
+`docs/phase3a_manifest_audit.md`, `docs/phase3a_training_report.md`,
+`docs/phase3a_visual_learning_dynamics.md`,
+`docs/phase3a_layerwise_probe_report.md`,
+`docs/phase3a_statistical_feasibility.md`; decision:
+`docs/phase3a_final_decision.md`. Plans (nothing trained beyond the pilot):
+`docs/phase3a_independent_visual_evaluation_plan.md`,
+`docs/phase3b_proposed_experiments.md`.
