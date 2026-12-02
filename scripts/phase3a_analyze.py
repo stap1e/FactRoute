@@ -512,6 +512,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
 
     def save(fig, name, note):
         fig.text(0.99, -0.03, "PILOT_ONLY — " + note, ha="right", va="top", fontsize=7, color="0.4")
+        fig.set_layout_engine("constrained")        # keeps the overall title off the panel titles
         p = os.path.join(fig_dir, name)
         fig.savefig(p, dpi=160, bbox_inches="tight")
         plt.close(fig)

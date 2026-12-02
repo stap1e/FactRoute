@@ -262,7 +262,8 @@ def main():
     cfg = resolve_paths(load_config("configs/datasets/mimic_cxr.yaml"))
     if args.cmd == "verify":
         res, *_ = verify(args.cache_a, args.cache_b, None, None)
-        write_json(os.path.join(output_root(cfg), "phase3a", "metrics", "m3_frozen_path_verification.json"), res)
+        write_json(os.path.join(output_root(cfg), "phase3a", "metrics", "m3_frozen_path_verification.json"),
+                   {**res, **run_identity("configs/datasets/mimic_cxr.yaml", cfg, cfg["repo_root"])})
         print(json.dumps({k: res[k] for k in ("status", "frozen_path_sha256_equal", "same_study_manifests",
                                               "frozen_path_no_trainable_tensors")}, indent=1))
         for s, r in res["representations"].items():
