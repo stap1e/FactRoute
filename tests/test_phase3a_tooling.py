@@ -117,6 +117,11 @@ def test_scored_records_feed_the_m0_summaries_and_the_calibration_block(tmp_path
     # a single-class correctness block stays explicitly undefined
     only = MN.fact_calibration([r for r in records if r["reference"] == "YES"])
     assert only["calibration_of_p_reference"] is None and only["undefined"]
+    # confidence calibration: both answers state 0.6 and are right half of the time
+    assert cal["confidence_calibration"]["ece"] == pytest.approx(0.1, abs=1e-4)
+    assert cal["accuracy_at_confidence"]["0.5"] == {"coverage": 1.0, "n": 2, "accuracy": 0.5}
+    assert cal["accuracy_at_confidence"]["0.99"] == {"coverage": 0.0, "n": 0, "accuracy": None}
+    assert "confidence_calibration" not in only
     key = MN.component_key("score", "s" * 64, ["s2", "s1"], {"adapter_sha1": "x"}, {"size": 896},
                            {"batch_size": 12}, {"torch": "2"})
     assert key["studies_sha256"] == MN.component_key(

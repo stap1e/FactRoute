@@ -212,8 +212,16 @@ def fact_calibration(records, condition=VD.CORRECT):
                                         for ref in ("YES", "NO")}}
     y = [int(r["answer"] == r["reference"]) for r in sel]
     p = [r["probabilities"][r["candidates"].index(r["reference"])] for r in sel]
+    conf = [max(r["probabilities"]) for r in sel]
     if 0 < sum(y) < len(y):
         out["calibration_of_p_reference"] = calibration(y, p)
+        out["confidence_calibration"] = calibration(y, conf)      # P(correct | stated confidence)
+        out["accuracy_at_confidence"] = {}
+        for t in (0.5, 0.9, 0.99):
+            kept = [ok for ok, c in zip(y, conf) if c >= t]
+            out["accuracy_at_confidence"][str(t)] = {
+                "coverage": round(len(kept) / len(y), 5), "n": len(kept),
+                "accuracy": round(sum(kept) / len(kept), 5) if kept else None}
     else:
         out["calibration_of_p_reference"] = None
         out["undefined"] = ["calibration: single-class correctness"]
