@@ -80,6 +80,34 @@ def cmd_sheet(args, cfg):
     return 0
 
 
+def resolve_subset_studies(sheet_studies, by_id, subset_rows, split, studies_file, sha):
+    """Filter sheet studies to a frozen subset manifest.
+
+    Refuses any study absent from the split manifest (foreign/cross-split) or
+    any study that has non-unknown labels yet is missing from the sheet. Valid
+    split studies with zero non-unknown CheXpert labels legitimately have no
+    sheet rows and are recorded explicitly while keeping the label-bearing
+    subset aligned with the full sheet."""
+    from factroute.data import label_semantics as LS
+    want = {r["study_id"] for r in subset_rows}
+    foreign = sorted(want - set(by_id))
+    if foreign:
+        raise SystemExit(f"{len(foreign)} studies of the subset are not in the {split} "
+                         f"manifest (first {foreign[:3]})")
+    sheet_set = set(sheet_studies)
+    absent = sorted(want - sheet_set)
+    unexpected = [s for s in absent
+                  if any(l.polarity != LS.UNKNOWN for l in LS.labelled_cells(by_id[s]))]
+    if unexpected:
+        raise SystemExit(f"{len(unexpected)} labelled studies of the subset have no sheet rows "
+                         f"(first {unexpected[:3]})")
+    selected = [s for s in sheet_studies if s in want]
+    subset = {"file": studies_file, "sha256": sha, "n_studies_manifest": len(subset_rows),
+              "n_studies": len(selected), "n_zero_label_absent_from_sheet": len(absent),
+              "zero_label_study_ids": absent}
+    return selected, subset
+
+
 def cmd_run(args, cfg):
     if args.sheet is None:
         raise SystemExit("--sheet is required")
@@ -92,13 +120,12 @@ def cmd_run(args, cfg):
     subset = None
     if args.studies_file:
         rows, sha = SB.read_manifest(args.studies_file)
-        subset = {"file": args.studies_file, "sha256": sha, "n_studies": len(rows)}
-        want = {r["study_id"] for r in rows}
-        missing = want - set(studies)
-        if missing:
-            raise SystemExit(f"{len(missing)} studies of the subset have no sheet rows (first "
-                             f"{sorted(missing)[:3]})")
-        studies = [s for s in studies if s in want]
+        studies, subset = resolve_subset_studies(
+            studies, by_id, rows, sheet["meta"]["split"], args.studies_file, sha)
+        if subset["n_zero_label_absent_from_sheet"]:
+            print(f"[run] note: {subset['n_zero_label_absent_from_sheet']} of "
+                  f"{subset['n_studies_manifest']} subset studies have zero non-unknown labels "
+                  f"(no sheet rows); evaluating the {len(studies)} label-bearing studies")
     if args.limit:
         studies = studies[:args.limit]
     rows = MN.filter_rows(sheet, studies)

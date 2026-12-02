@@ -223,3 +223,23 @@ def test_frozen_path_digest_depends_on_weights_only_not_on_dtype():
     with torch.no_grad():
         c._projector.weight[0, 0] += 1.0
     assert c.frozen_path_digest()["sha256"] != d["sha256"]            # a changed tensor changes the digest
+
+
+def test_monitor_subset_allows_valid_zero_label_studies_and_refuses_foreign_or_labelled_missing():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("phase3a_monitor", "scripts/phase3a_monitor.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    e1 = make_entry(patient="p1", study="s1", labels={"edema": 1.0})
+    e2 = make_entry(patient="p2", study="s2", labels={})               # all cells unknown
+    e3 = make_entry(patient="p3", study="s3", labels={"edema": 1.0})   # labelled but omitted from sheet
+    by_id = {"s1": e1, "s2": e2, "s3": e3}
+    selected, info = mod.resolve_subset_studies(
+        ["s1"], by_id, [{"study_id": "s1"}, {"study_id": "s2"}], "val", "mon.jsonl", "a" * 64)
+    assert selected == ["s1"]
+    assert info["n_studies_manifest"] == 2 and info["n_studies"] == 1
+    assert info["n_zero_label_absent_from_sheet"] == 1 and info["zero_label_study_ids"] == ["s2"]
+    with pytest.raises(SystemExit, match="not in the val manifest"):
+        mod.resolve_subset_studies(["s1"], by_id, [{"study_id": "foreign"}], "val", "mon.jsonl", "a" * 64)
+    with pytest.raises(SystemExit, match="labelled studies of the subset have no sheet rows"):
+        mod.resolve_subset_studies(["s1"], by_id, [{"study_id": "s3"}], "val", "mon.jsonl", "a" * 64)

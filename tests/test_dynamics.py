@@ -89,3 +89,54 @@ def test_matched_pairs_use_connected_patient_clusters_and_disturbance_counts_kno
     assert d["n_observations"] == 24 and d["n_patients"] == 12 and 0 <= d["mean"] <= 1
     d0 = DY.disturbance(recs, "correct_image")                  # a condition against itself: no change
     assert d0["mean"] == 0.0 and d0["n_observations"] == 24
+
+
+def test_pair_clusters_merge_same_patient_across_distinct_studies():
+    # Two different studies (s1, s2) of patient P_SHARED in two pairs must merge into 1 cluster.
+    recs = [
+        {"condition": "matched_opposite_image", "study_id": "s1", "patient_id": "P_SHARED",
+         "image_study_id": "s3", "image_patient_id": "P_OTHER_A", "pair_id": "P1"},
+        {"condition": "matched_opposite_image", "study_id": "s2", "patient_id": "P_SHARED",
+         "image_study_id": "s4", "image_patient_id": "P_OTHER_B", "pair_id": "P2"},
+        {"condition": "matched_opposite_image", "study_id": "s5", "patient_id": "P_ISO_1",
+         "image_study_id": "s6", "image_patient_id": "P_ISO_2", "pair_id": "P3"},
+    ]
+    cl = DY.clusters_of_pairs(recs)
+    assert cl["P1"] == cl["P2"] and cl["P1"] != cl["P3"]
+
+
+def test_pair_discrimination_and_matched_disturbance_and_contrasts():
+    def _rec(study, pat, cond, obs, target, role, pid, img_s, img_p, lp, nt=None):
+        lsm = DY.log_softmax(lp)
+        probs = [float(np.exp(x)) for x in lsm]
+        return {"study_id": study, "patient_id": pat, "condition": cond, "observation": obs,
+                "target": target, "study_role": role, "pair_id": pid, "image_study_id": img_s,
+                "image_patient_id": img_p, "reference": "YES", "candidates": ["YES", "NO", "UNCERTAIN"],
+                "log_prob": lp, "probabilities": probs, "answer": ["YES", "NO", "UNCERTAIN"][int(np.argmax(lp))],
+                "non_target_eligible": nt or []}
+
+    # Checkpoint 0: pair P1 has positive > negative; non-target edema shifts slightly
+    r0 = [
+        _rec("s1", "p1", "correct_image", "pneumonia", None, None, None, "s1", "p1", [-0.2, -2.0, -4.0]),
+        _rec("s1", "p1", "matched_opposite_image", "pneumonia", "pneumonia", "positive", "P1", "s2", "p2", [-2.0, -0.2, -4.0], ["edema"]),
+        _rec("s1", "p1", "correct_image", "edema", None, None, None, "s1", "p1", [-0.5, -1.5, -4.0]),
+        _rec("s1", "p1", "matched_opposite_image", "edema", "pneumonia", "positive", "P1", "s2", "p2", [-0.6, -1.4, -4.0], ["edema"]),
+    ]
+    # Checkpoint 1: discrimination gets larger, disturbance stays finite
+    r1 = [
+        _rec("s1", "p1", "correct_image", "pneumonia", None, None, None, "s1", "p1", [-0.1, -3.0, -5.0]),
+        _rec("s1", "p1", "matched_opposite_image", "pneumonia", "pneumonia", "positive", "P1", "s2", "p2", [-3.0, -0.1, -5.0], ["edema"]),
+        _rec("s1", "p1", "correct_image", "edema", None, None, None, "s1", "p1", [-0.5, -1.5, -4.0]),
+        _rec("s1", "p1", "matched_opposite_image", "edema", "pneumonia", "positive", "P1", "s2", "p2", [-0.5, -1.5, -4.0], ["edema"]),
+    ]
+    pd0 = DY.pair_discrimination(r0, n_boot=30)
+    assert pd0["overall"]["n_pairs"] == 1 and pd0["overall"]["n_unique_patients"] == 2
+    assert pd0["overall"]["D_logp_norm"]["mean"] > 0 and pd0["overall"]["pairwise_accuracy_strict"]["mean"] == 1.0
+    pdc = DY.pair_discrimination_contrast(r0, r1, n_boot=30)
+    assert pdc["overall"]["dD_logp_norm"]["mean"] > 0 and pdc["overall"]["dS_prob"]["mean"] > 0
+    dm0 = DY.disturbance(r0, DY.MATCHED_OPPOSITE, n_boot=30, kind="p_yes")
+    dm1 = DY.disturbance(r1, DY.MATCHED_OPPOSITE, n_boot=30, kind="p_yes")
+    assert dm0["n_observations"] == 1 and dm0["n_pairs"] == 1 and dm0["mean"] > 0
+    assert dm1["mean"] == pytest.approx(0.0)
+    dc = DY.disturbance_contrast(r0, r1, DY.MATCHED_OPPOSITE, n_boot=30, kind="p_yes")
+    assert dc["mean"] == pytest.approx(-dm0["mean"])

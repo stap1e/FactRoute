@@ -6,22 +6,26 @@ under <outputs_root>/phase3a/eval/<label>/ and the result cache; nothing is
 entered by hand. Outputs are PILOT_ONLY.
 
   dynamics  all available checkpoints: per-checkpoint levels (A, B, V, accuracy,
-            disturbance, matched-pair sensitivity, report generation, report
-            loss) on the monitoring population and, where available, on the full
-            validation population; paired contrasts between consecutive
-            checkpoints and 0 % -> 100 %; six figures.
+            per-observation classification, UNCERTAIN-reference block,
+            disturbance including matched_opposite_image, matched-pair
+            discrimination D_t / S_t / pairwise accuracy, report generation,
+            report loss) on the monitoring population and, where available, on
+            the full validation population; paired patient-clustered contrasts
+            between consecutive checkpoints and 0 % -> 100 %; seven figures.
 """
 import argparse
+from collections import Counter
 import json
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np  # noqa: E402
+from sklearn.metrics import roc_auc_score  # noqa: E402
 
-from factroute.utils.config import load_config, output_root, path_for, resolve_paths  # noqa: E402
+from factroute import constants as C  # noqa: E402
+from factroute.utils.config import load_config, output_root, resolve_paths  # noqa: E402
 from factroute.utils.provenance import run_identity, write_json  # noqa: E402
-from factroute.utils import result_cache as RC  # noqa: E402
 from factroute.analysis import dynamics as DY  # noqa: E402
 from factroute.evaluation.nlg_metrics import nlg_metrics  # noqa: E402
 from factroute.evaluation.fact_metrics import fact_metrics  # noqa: E402
@@ -78,7 +82,6 @@ def select(run, studies=None):
     want = set(studies)
     out = dict(run)
     out["records"] = [r for r in run["records"] if r["study_id"] in want]
-    # pairs are rebuilt from the FILTERED records: exactly the rows a run on this subset would hold
     out["pairs"] = VD._pair_rows(out["records"])
     out["report_losses"] = [r for r in run["report_losses"] if r["study_id"] in want]
     if run["gens"] and run["clin"]:
@@ -119,6 +122,171 @@ def report_block(run):
     return out
 
 
+def per_observation_classification(records, condition=DY.CORRECT):
+    """Per-observation Fact QA classification performance on definite facts."""
+    sel = [r for r in records if r["condition"] == condition and r["reference"] in ("YES", "NO")]
+    by_obs = {}
+    for r in sel:
+        by_obs.setdefault(r["observation"], []).append(r)
+    out = {}
+    for obs in C.CONDITIONS:
+        rows = by_obs.get(obs)
+        if not rows:
+            continue
+        n = len(rows)
+        pos = [r for r in rows if r["reference"] == "YES"]
+        neg = [r for r in rows if r["reference"] == "NO"]
+        tp = sum(1 for r in pos if r["answer"] == "YES")
+        tn = sum(1 for r in neg if r["answer"] == "NO")
+        acc = sum(1 for r in rows if r["answer"] == r["reference"]) / n
+        pos_rec = tp / len(pos) if pos else None
+        neg_rec = tn / len(neg) if neg else None
+        bal_acc = 0.5 * (pos_rec + neg_rec) if (pos_rec is not None and neg_rec is not None) else None
+        yes_i = rows[0]["candidates"].index("YES")
+        p_yes = [float(r["probabilities"][yes_i]) for r in rows]
+        y_bin = [1 if r["reference"] == "YES" else 0 for r in rows]
+        undef = []
+        if pos and neg:
+            auroc = float(roc_auc_score(y_bin, p_yes))
+        else:
+            auroc = None
+            undef.append("auroc: single reference class present")
+        if bal_acc is None:
+            undef.append("balanced_accuracy: single reference class present")
+        out[obs] = {
+            "n": n,
+            "n_positive": len(pos),
+            "n_negative": len(neg),
+            "n_patients": len({r["patient_id"] for r in rows}),
+            "accuracy": round(acc, 5),
+            "majority_class_rate": round(max(len(pos), len(neg)) / n, 5),
+            "positive_recall": round(pos_rec, 5) if pos_rec is not None else None,
+            "explicit_negative_recall": round(neg_rec, 5) if neg_rec is not None else None,
+            "balanced_accuracy": round(bal_acc, 5) if bal_acc is not None else None,
+            "auroc_p_yes": round(auroc, 5) if auroc is not None else None,
+            "mean_p_yes_pos": _mean([float(r["probabilities"][yes_i]) for r in pos]),
+            "mean_p_yes_neg": _mean([float(r["probabilities"][yes_i]) for r in neg]),
+            "answer_counts": dict(Counter(r["answer"] for r in rows)),
+            "undefined": undef,
+        }
+    return out
+
+
+def uncertain_reference_block(records):
+    """Separate block for UNCERTAIN-referenced facts (preregistration 搂7:
+    never merged into definite-fact accuracy, V or contrasts)."""
+    sel = [r for r in records if r["reference"] == "UNCERTAIN"]
+    by_cond = {}
+    for c in CONDS:
+        sub = [r for r in sel if r["condition"] == c]
+        if not sub:
+            continue
+        ui = sub[0]["candidates"].index("UNCERTAIN")
+        p_u = [float(r["probabilities"][ui]) for r in sub]
+        lp_u = [float(DY.log_softmax(r["log_prob"])[ui]) for r in sub]
+        by_cond[c] = {
+            "n": len(sub),
+            "n_patients": len({r["patient_id"] for r in sub}),
+            "answer_counts": dict(Counter(r["answer"] for r in sub)),
+            "uncertain_answer_rate": round(sum(1 for r in sub if r["answer"] == "UNCERTAIN") / len(sub), 5),
+            "mean_p_uncertain": _mean(p_u),
+            "mean_logp_uncertain_norm": _mean(lp_u),
+        }
+    return {
+        "note": "UNCERTAIN-referenced facts kept strictly separate from definite (YES/NO) facts (preregistration 搂7)",
+        "by_condition": by_cond,
+    }
+
+
+def _report_contrast(run_a, run_b, entries_by_study, n_boot=2000, seed=2026):
+    """Paired patient-cluster bootstrap 95% CIs for report-level changes (b - a)."""
+    out = {"label0": run_a["label"], "label1": run_b["label"]}
+    la = {x["study_id"]: x for x in (run_a["report_losses"] or [])}
+    lb = {x["study_id"]: x for x in (run_b["report_losses"] or [])}
+    common_l = [s for s in sorted(set(la) & set(lb)) if entries_by_study and s in entries_by_study]
+    if common_l:
+        pnames = sorted({entries_by_study[s].patient_id for s in common_l})
+        pidx = np.array([pnames.index(entries_by_study[s].patient_id) for s in common_l], dtype=int)
+        diffs = [lb[s]["loss"] - la[s]["loss"] for s in common_l]
+        out["report_loss_diff"] = DY.cluster_mean_ci(diffs, pidx, len(pnames), n_boot, seed)
+    if not (run_a["gens"] and run_b["gens"]):
+        return out
+    ga = {g["study_id"]: g for g in run_a["gens"]}
+    gb = {g["study_id"]: g for g in run_b["gens"]}
+    ca = {g["study_id"]: c for g, c in zip(run_a["gens"], run_a["clin"] or [])} if run_a["clin"] else {}
+    cb = {g["study_id"]: c for g, c in zip(run_b["gens"], run_b["clin"] or [])} if run_b["clin"] else {}
+    common = [s for s in sorted(set(ga) & set(gb)) if entries_by_study and s in entries_by_study]
+    if not common:
+        return out
+    pnames = sorted({entries_by_study[s].patient_id for s in common})
+    pidx = np.array([pnames.index(entries_by_study[s].patient_id) for s in common], dtype=int)
+    W = DY._cluster_weights(pidx, len(pnames), n_boot, seed)
+    w_diff = [len(gb[s]["prediction"].split()) - len(ga[s]["prediction"].split()) for s in common]
+    ab_diff = [int(VD.is_abstention(gb[s]["prediction"])) - int(VD.is_abstention(ga[s]["prediction"])) for s in common]
+    out["n_studies"] = len(common)
+    out["n_patients"] = len(pnames)
+    out["mean_words_diff"] = DY.cluster_mean_ci(w_diff, pidx, len(pnames), n_boot, seed, weights=W)
+    out["abstention_rate_diff"] = DY.cluster_mean_ci(ab_diff, pidx, len(pnames), n_boot, seed, weights=W)
+    ra, rb = report_block(run_a), report_block(run_b)
+    out["nlg_point_diff"] = {
+        k: round(rb["nlg"][k] - ra["nlg"][k], 5)
+        for k in ("bleu_4", "meteor", "rouge_l", "cider")
+        if isinstance(ra.get("nlg", {}).get(k), (int, float)) and isinstance(rb.get("nlg", {}).get(k), (int, float))
+    }
+    out["rule_parsed_fact_point_diff"] = {
+        k: round(rb["fact_metrics_rule_parsed"][k] - ra["fact_metrics_rule_parsed"][k], 5)
+        for k in ("condition_f1", "positive_f1", "positive_omission_rate", "unsupported_positive_rate")
+        if isinstance(ra.get("fact_metrics_rule_parsed", {}).get(k), (int, float))
+        and isinstance(rb.get("fact_metrics_rule_parsed", {}).get(k), (int, float))
+    }
+    if all(s in ca and s in cb for s in common):
+        pa = np.asarray([ca[s]["pred"] for s in common], dtype=int)
+        pb = np.asarray([cb[s]["pred"] for s in common], dtype=int)
+        rf = np.asarray([ca[s]["ref"] for s in common], dtype=int)
+        prf_a = binarised_prf(pa, rf)
+        prf_b = binarised_prf(pb, rf)
+        from factroute.evaluation.clinical_metrics import CHEXBERT_CONDITIONS, MAIN_5_CONDITIONS
+
+        def _prf_from_counts(tp_c, fp_c, fn_c):
+            denom = 2.0 * tp_c + fp_c + fn_c
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f1_c = np.where(denom > 0, 2.0 * tp_c / denom, np.nan)
+            macro = np.nanmean(f1_c, axis=-1)
+            tp_s, fp_s, fn_s = tp_c.sum(axis=-1), fp_c.sum(axis=-1), fn_c.sum(axis=-1)
+            md = 2.0 * tp_s + fp_s + fn_s
+            micro = np.where(md > 0, 2.0 * tp_s / md, np.nan)
+            return macro, micro
+
+        used_names = list((prf_a.get("per_condition") or {}).keys())
+        used_cols = [CHEXBERT_CONDITIONS.index(c) for c in used_names if c in CHEXBERT_CONDITIONS] or [
+            CHEXBERT_CONDITIONS.index(c) for c in MAIN_5_CONDITIONS]
+        pa_b, pb_b, rf_b = (pa[:, used_cols] == 1), (pb[:, used_cols] == 1), (rf[:, used_cols] == 1)
+        K, P = len(used_cols), len(pnames)
+        tp_a_p = np.zeros((P, K)); fp_a_p = np.zeros((P, K)); fn_a_p = np.zeros((P, K))
+        tp_b_p = np.zeros((P, K)); fp_b_p = np.zeros((P, K)); fn_b_p = np.zeros((P, K))
+        for k in range(K):
+            tp_a_p[:, k] = np.bincount(pidx, weights=(pa_b[:, k] & rf_b[:, k]).astype(float), minlength=P)
+            fp_a_p[:, k] = np.bincount(pidx, weights=(pa_b[:, k] & ~rf_b[:, k]).astype(float), minlength=P)
+            fn_a_p[:, k] = np.bincount(pidx, weights=(~pa_b[:, k] & rf_b[:, k]).astype(float), minlength=P)
+            tp_b_p[:, k] = np.bincount(pidx, weights=(pb_b[:, k] & rf_b[:, k]).astype(float), minlength=P)
+            fp_b_p[:, k] = np.bincount(pidx, weights=(pb_b[:, k] & ~rf_b[:, k]).astype(float), minlength=P)
+            fn_b_p[:, k] = np.bincount(pidx, weights=(~pb_b[:, k] & rf_b[:, k]).astype(float), minlength=P)
+        mac_a, mic_a = _prf_from_counts(W @ tp_a_p, W @ fp_a_p, W @ fn_a_p)
+        mac_b, mic_b = _prf_from_counts(W @ tp_b_p, W @ fp_b_p, W @ fn_b_p)
+        dmac, dmic = mac_b - mac_a, mic_b - mic_a
+        out["chexbert_macro_f1_diff"] = {
+            "mean": float(prf_b["macro_f1"] - prf_a["macro_f1"]),
+            "ci95": [float(np.nanpercentile(dmac, 2.5)), float(np.nanpercentile(dmac, 97.5))],
+            "n_studies": len(common), "n_patients": P, "n_boot": int(len(W)),
+        }
+        out["chexbert_micro_f1_diff"] = {
+            "mean": float(prf_b["micro_f1"] - prf_a["micro_f1"]),
+            "ci95": [float(np.nanpercentile(dmic, 2.5)), float(np.nanpercentile(dmic, 97.5))],
+            "n_studies": len(common), "n_patients": P, "n_boot": int(len(W)),
+        }
+    return out
+
+
 def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_study=None, gen_runs=None):
     """All per-checkpoint blocks and contrasts for one population.
 
@@ -132,23 +300,38 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
            "n_observations": len(fs.observations), "per_reference": {r: int((fs.reference == r).sum()) for r in fs.references},
            "bootstrap": {"unit": "patient", "n_boot": n_boot, "seed": seed, "interval": "95 % percentile"},
            "checkpoints": {}}
+    selected_runs = {}
     for lb in runs:
         r = select(runs[lb], studies)
         if gen_runs and lb in gen_runs and gen_runs[lb]["gens"]:
             g = select(gen_runs[lb], studies)
             r["gens"], r["clin"] = g["gens"], g["clin"]
             r["report_source"] = f"dedicated generation run {lb}_monitorgen"
+        selected_runs[lb] = r
+        pdisc = DY.pair_discrimination(r["records"], n_boot=n_boot, seed=seed)
         blk = {"fraction_of_training": steps[lb], "records": len(r["records"]),
                "report_source": r.get("report_source", "this run's generation"),
                "accuracy": {c: fs.accuracy(lb, c, n_boot=n_boot, seed=seed) for c in CONDS},
                "accuracy_by_reference": {c: fs.strata(lambda m, c=c: fs.accuracy(lb, c, m, n_boot, seed)) for c in CONDS},
+               "per_observation_classification": {
+                   c: per_observation_classification(r["records"], condition=c) for c in CONDS},
+               "uncertain_reference_facts": uncertain_reference_block(r["records"]),
                "levels": {c: fs.level(lb, c, n_boot=n_boot, seed=seed) for c in DY.CONTROLS},
                "levels_raw_loglik": {c: fs.level(lb, c, kind="logp_raw", n_boot=n_boot, seed=seed)["V"] for c in DY.CONTROLS},
                "V_by_reference": {c: fs.strata(lambda m, c=c: fs.level(lb, c, mask=m, n_boot=n_boot, seed=seed)["V"])
                                   for c in DY.CONTROLS},
                "V_per_observation": {c: fs.per_observation(lambda m, c=c: fs.level(lb, c, mask=m, n_boot=n_boot, seed=seed)["V"])
                                      for c in DY.CONTROLS},
-               "disturbance": {c: DY.disturbance(r["records"], c, n_boot, seed) for c in DY.CONTROLS},
+               "disturbance": {c: DY.disturbance(r["records"], c, n_boot, seed, kind="p_yes") for c in DY.ALL_CONTROLS},
+               "disturbance_logp_norm": {c: DY.disturbance(r["records"], c, n_boot, seed, kind="logp_yes_norm")
+                                         for c in DY.ALL_CONTROLS},
+               "disturbance_matched_by_target": DY.disturbance_per_group(
+                   r["records"], DY.MATCHED_OPPOSITE, group_by="target", n_boot=n_boot, seed=seed, kind="p_yes"),
+               "disturbance_matched_by_observation": DY.disturbance_per_group(
+                   r["records"], DY.MATCHED_OPPOSITE, group_by="observation", n_boot=n_boot, seed=seed, kind="p_yes"),
+               "disturbance_matched_logp_by_target": DY.disturbance_per_group(
+                   r["records"], DY.MATCHED_OPPOSITE, group_by="target", n_boot=n_boot, seed=seed, kind="logp_yes_norm"),
+               "pair_discrimination": pdisc,
                "sensitivity": DY.sensitivity(r["pairs"], DY.clusters_of_pairs(r["records"]), n_boot, seed)
                if r["pairs"] else {"mean": None, "n_pairs": 0},
                "sensitivity_per_observation": {},
@@ -174,6 +357,9 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
         out["checkpoints"][lb] = blk
     order = sorted(runs, key=lambda lb: steps[lb])
     out["contrasts"] = []
+    out["pair_discrimination_contrasts"] = []
+    out["disturbance_contrasts"] = []
+    out["report_contrasts"] = []
     pairs = list(zip(order[:-1], order[1:])) + ([(order[0], order[-1])] if len(order) > 2 else [])
     for a, b in pairs:
         for c in DY.CONTROLS:
@@ -184,6 +370,19 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
             con["d_accuracy_correct_image"] = fs.contrast(a, b, c, kind="correct")["dA"]
             con["d_accuracy_control"] = fs.contrast(a, b, c, kind="correct")["dB"]
             out["contrasts"].append(con)
+        pcon = DY.pair_discrimination_contrast(selected_runs[a]["records"], selected_runs[b]["records"],
+                                               n_boot=n_boot, seed=seed)
+        out["pair_discrimination_contrasts"].append({"label0": a, "label1": b, **pcon})
+        dcon = {"label0": a, "label1": b,
+                "p_yes": {c: DY.disturbance_contrast(selected_runs[a]["records"], selected_runs[b]["records"],
+                                                     c, n_boot=n_boot, seed=seed, kind="p_yes")
+                          for c in DY.ALL_CONTROLS},
+                "logp_yes_norm": {c: DY.disturbance_contrast(selected_runs[a]["records"], selected_runs[b]["records"],
+                                                             c, n_boot=n_boot, seed=seed, kind="logp_yes_norm")
+                                  for c in DY.ALL_CONTROLS}}
+        out["disturbance_contrasts"].append(dcon)
+        out["report_contrasts"].append(_report_contrast(selected_runs[a], selected_runs[b],
+                                                        entries_by_study, n_boot=n_boot, seed=seed))
     return out, fs
 
 
@@ -202,7 +401,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
             if v is None or (v.get("mean", v.get("macro")) is None):
                 continue
             point = v.get("mean", v.get("macro"))
-            xs.append(steps[lb]); m.append(point); ns.append(v.get("n"))
+            xs.append(steps[lb]); m.append(point); ns.append(v.get("n", v.get("n_pairs", v.get("n_observations"))))
             if v.get("ci95"):
                 lo.append(v["ci95"][0]); hi.append(v["ci95"][1])
             else:
@@ -219,11 +418,12 @@ def _plots(res_mon, res_end, steps, fig_dir):
         ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
         ax.set_xlabel("fraction of the one-epoch pilot (optimizer steps / 1,250)")
         ax.set_ylabel(ylabel)
-        ax.set_title(f"{title}\nn = {ns[-1]} facts, {res['n_patients']} patients (monitoring population: 500 studies)")
+        if title:
+            ax.set_title(f"{title}\nn = {ns[-1]}, {res['n_patients']} patients (monitoring population)")
         ax.grid(alpha=0.3)
 
     def save(fig, name, note):
-        fig.text(0.99, 0.005, "PILOT_ONLY — " + note, ha="right", va="bottom", fontsize=7, color="0.4")
+        fig.text(0.99, 0.005, "PILOT_ONLY 鈥?" + note, ha="right", va="bottom", fontsize=7, color="0.4")
         p = os.path.join(fig_dir, name)
         fig.savefig(p, dpi=160, bbox_inches="tight")
         plt.close(fig)
@@ -243,8 +443,9 @@ def _plots(res_mon, res_end, steps, fig_dir):
     for c in CONDS:
         panel(ax, res_mon, lambda b, c=c: b["accuracy"][c], "", "accuracy", label=c)
     ax.legend(fontsize=8)
+    last_lb = sorted(res_mon["checkpoints"], key=lambda l: steps[l])[-1]
     ax.set_title("Fact QA accuracy on definite facts (reference YES / NO)\n"
-                 f"n = {res_mon['checkpoints'][sorted(res_mon['checkpoints'], key=lambda l: steps[l])[-1]]['accuracy']['correct_image']['n']} facts, "
+                 f"n = {res_mon['checkpoints'][last_lb]['accuracy']['correct_image']['n']} facts, "
                  f"{res_mon['n_patients']} patients (monitoring population)")
     save(fig, "fig2_fact_qa.png", "reference labels are report-derived")
 
@@ -252,7 +453,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
     fig, ax = plt.subplots(figsize=(6, 4))
     panel(ax, res_mon, lambda b: b["levels"]["no_image"]["A"], "", "A_t = mean log p(reference | correct image)")
     ax.set_title("Correct-image likelihood of the reference answer\n"
-                 f"n = {res_mon['checkpoints'][sorted(res_mon['checkpoints'], key=lambda l: steps[l])[-1]]['levels']['no_image']['A']['n']} facts, "
+                 f"n = {res_mon['checkpoints'][last_lb]['levels']['no_image']['A']['n']} facts, "
                  f"{res_mon['n_patients']} patients (monitoring population)")
     save(fig, "fig3_correct_image_likelihood.png", "log-softmax over YES / NO / UNCERTAIN")
 
@@ -262,7 +463,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
         panel(ax, res_mon, lambda b, c=c: b["levels"][c]["B"], "", "B_t", label=c)
     ax.legend(fontsize=8)
     ax.set_title("Control-input likelihood of the reference answer\n"
-                 f"n = {res_mon['checkpoints'][sorted(res_mon['checkpoints'], key=lambda l: steps[l])[-1]]['levels']['no_image']['B']['n']} facts, "
+                 f"n = {res_mon['checkpoints'][last_lb]['levels']['no_image']['B']['n']} facts, "
                  f"{res_mon['n_patients']} patients (monitoring population)")
     save(fig, "fig4_control_likelihood.png", "no-image and constant-image inputs are out of distribution")
 
@@ -280,10 +481,21 @@ def _plots(res_mon, res_end, steps, fig_dir):
     # 6 matched-image sensitivity
     fig, ax = plt.subplots(figsize=(6, 4))
     panel(ax, res_mon, lambda b: b["sensitivity"], "", "mean p(YES | positive image) - p(YES | negative image)")
-    last = res_mon["checkpoints"][sorted(res_mon["checkpoints"], key=lambda l: steps[l])[-1]]
+    last = res_mon["checkpoints"][last_lb]
     ax.set_title("Target-specific sensitivity on matched opposite-fact pairs\n"
                  f"n = {last['sensitivity'].get('n_pairs')} pairs, {last['sensitivity'].get('n_clusters')} patient clusters")
     save(fig, "fig6_matched_sensitivity.png", "observational match, not a causal counterfactual")
+
+    # 7 matched-pair log-prob discrimination D_t, pairwise accuracy, and non-target disturbance
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+    panel(axes[0], res_mon, lambda b: (b["pair_discrimination"]["overall"] or {}).get("D_logp_norm"),
+          "Log-prob discrimination D_t", "mean log p(YES|I+) - log p(YES|I-)")
+    panel(axes[1], res_mon, lambda b: (b["pair_discrimination"]["overall"] or {}).get("pairwise_accuracy_tie_half"),
+          "Pairwise discrimination accuracy", "accuracy (ties = 0.5)")
+    panel(axes[2], res_mon, lambda b: b["disturbance"].get(DY.MATCHED_OPPOSITE),
+          "Matched-pair non-target disturbance", "mean |p(YES|I) - p(YES|I_match)|")
+    fig.suptitle("Matched-pair discrimination & non-target disturbance along training (monitoring population)")
+    save(fig, "fig7_matched_discrimination_and_disturbance.png", "exploratory; observational match, not causal")
     return made
 
 
@@ -345,7 +557,7 @@ def main():
                                          entries_by_study, gen_runs=gen_runs)
     full_labels = [lb for lb in runs if runs[lb]["summary"].get("n_studies", 0) > (len(studies) if studies else 0)]
     res_end, fs_end = (analyse_population({lb: runs[lb] for lb in full_labels}, steps, None, "full_validation",
-                                          args.n_boot, args.seed, entries_by_study) if len(full_labels) >= 1 else None)
+                                          args.n_boot, args.seed, entries_by_study) if len(full_labels) >= 1 else (None, None))
     out = {"label": LABEL, "monitor_manifest_sha256": sha if args.monitor_manifest else None,
            "monitoring": res_mon, "endpoint": res_end,
            **run_identity("configs/datasets/mimic_cxr.yaml", cfg, cfg["repo_root"])}
@@ -360,12 +572,15 @@ def main():
     for lb in sorted(runs, key=lambda l: steps[l]):
         b = res_mon["checkpoints"][lb]
         acc = b["accuracy"]["correct_image"]
+        D_m = (b["pair_discrimination"]["overall"].get("D_logp_norm") or {}).get("mean")
+        d_nt = (b["disturbance"].get(DY.MATCHED_OPPOSITE) or {}).get("mean")
         print(f"  {lb} ({steps[lb]:.2f}): acc(correct) {acc['mean']:.4f} CI95 {acc['ci95']} | "
               + " | ".join(f"V[{c}] {b['levels'][c]['V']['mean']:.3f}" for c in DY.CONTROLS)
-              + f" | S {b['sensitivity'].get('mean')}")
+              + f" | S {b['sensitivity'].get('mean')} | D_logp {D_m} | D_nt(matched) {d_nt}")
     print(f"[dynamics] figures: {figs}")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
