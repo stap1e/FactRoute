@@ -423,7 +423,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
         ax.grid(alpha=0.3)
 
     def save(fig, name, note):
-        fig.text(0.99, 0.005, "PILOT_ONLY 鈥?" + note, ha="right", va="bottom", fontsize=7, color="0.4")
+        fig.text(0.99, 0.005, "PILOT_ONLY — " + note, ha="right", va="bottom", fontsize=7, color="0.4")
         p = os.path.join(fig_dir, name)
         fig.savefig(p, dpi=160, bbox_inches="tight")
         plt.close(fig)

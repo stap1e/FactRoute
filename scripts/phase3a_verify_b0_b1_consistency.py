@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 3A Section 4 鈥?Verify B0 vs B1 (step 0) experimental consistency.
+"""Phase 3A Section 4 — Verify B0 vs B1 (step 0) experimental consistency.
 
-Verifies that B0 (pretrained model, weight_mode='frozen', no adapter 鈥?the
+Verifies that B0 (pretrained model, weight_mode='frozen', no adapter — the
 exact configuration of `step0000`) and B1 at step 0 (fresh LoRA Setting A
 initialized from `configs/pilot/b1_pilot20k.yaml` with lora_B=0, saved as an
-adapter and reloaded via `adapter_path` 鈥?the exact evaluation path of
+adapter and reloaded via `adapter_path` — the exact evaluation path of
 `step0313..step1250`) use identical:
   - base model weights & frozen-path digest (vision_tower + projector SHA-256),
   - image preprocessing configuration,
@@ -137,7 +137,7 @@ def main():
     mcfg = cfg.get("model", {})
     lora_cfg = dict(cfg.get("lora", {}))
 
-    # 1. Load B0 (pretrained frozen, no adapter 鈥?exact step0000 path)
+    # 1. Load B0 (pretrained frozen, no adapter — exact step0000 path)
     bb0 = MedGemmaBackbone(
         model_dir=model_dir,
         torch_dtype=mcfg.get("torch_dtype", "bfloat16"),
