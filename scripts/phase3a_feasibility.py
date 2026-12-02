@@ -122,10 +122,18 @@ def main():
               "state": "all", "arm": "B0", "before_ok": r["ok"], "after_ok": r["ok"]} for r in rows]
     icc = RM.intra_cluster_correlation(trecs, outcome="before_ok")
     out["patient_clustering_of_baseline_error"] = icc
-    m_cluster = icc.get("mean_cluster_size") or (len(rows) / len({r["patient_id"] for r in rows}))
+    n_pat = len({r["patient_id"] for r in rows})
+    m_cluster = len(rows) / n_pat            # population mean: the design effect applies to all facts
     icc_v = icc.get("icc") if icc.get("icc") is not None else 0.05
-    out["patient_clustering_note"] = ("ICC estimated only over patients with >= 2 definite facts; "
-                                      "the mean cluster size reported with it refers to those patients")
+    deff_pop = 1 + (m_cluster - 1) * icc_v
+    out["patient_clustering_of_baseline_error"].update({
+        "n_patients": n_pat, "facts_per_patient_population_mean": round(m_cluster, 3),
+        "design_effect_population": round(deff_pop, 4),
+        "effective_sample_size_population": round(len(rows) / deff_pop, 1)})
+    out["patient_clustering_note"] = (
+        f"ICC estimated only over patients with >= 2 definite facts (mean cluster size there: "
+        f"{icc.get('mean_cluster_size')}); the design effect used for power applies it to the "
+        f"population mean of {m_cluster:.2f} facts per patient")
 
     # 6. pilot transition table (B0 -> B1 pilot), paired by fact
     repair_ref = None
