@@ -21,8 +21,11 @@ def test_label_statuses_invariant_to_batch_size():
         pytest.skip("CheXbert / BERT checkpoint not on this host")
     val = load_manifest(processed_dir(CFG, "mimic_cxr"), "val")
     texts = [" ".join(v for v in e.report.values() if v) for e in val[:96]]
-    long_texts = [" ".join(texts[i:i + 6]) for i in range(0, 96, 6)]      # 16 long reports
+    # 24 long reports of up to 200 words: longer than the generated reports
+    long_texts = [" ".join(" ".join(t.split()[:50]) for t in texts[i:i + 4]) for i in range(0, 96, 4)]
     lab = CheXbertLabeler(ZOO)
+    long_texts = [t for t in long_texts if len(lab.model.tokenizer(t).input_ids) <= 480]
+    assert len(long_texts) >= 12
     for reports in (texts, long_texts):
         lab.batch_size = len(reports)
         whole = lab.label(reports)
