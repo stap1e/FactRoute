@@ -100,3 +100,17 @@ def test_select_entries_never_splits_a_patient_even_through_the_filler():
         assert len(sel["studies"]) == target
         assert set(sel["studies"]) == {s for p in sel["patients"] for s in counts[p]}
         assert not (set(sel["filler_patients"]) & set(sel["patients"][:len(sel["patients"]) - len(sel["filler_patients"])]))
+
+
+def test_cluster_bootstrap_reports_studies_per_patient_the_right_way_round():
+    # every patient has exactly two studies: the ratio must be 2, never 1/2
+    entries = [make_entry(patient=f"p{i:02d}", study=f"s{i:02d}{k}", labels={"no_finding": 1.0})
+               for i in range(30) for k in range(2)]
+    boot = SB.cluster_bootstrap(entries, n_boot=20, seed=2026)
+    assert boot["studies_per_patient"]["value"] == 2.0 and boot["studies_per_patient"]["ci95"] == [2.0, 2.0]
+    assert boot["positive_share::no_finding"]["value"] == 1.0
+    full = entries + [make_entry(patient="px", study=f"sx{k}", labels={"no_finding": 1.0}) for k in range(6)]
+    cmp = SB.compare_populations(full, entries[:40], n_boot=20, seed=2026)
+    # 2 studies/patient vs 66/31 in the population: that value lies outside [2, 2]
+    assert cmp["per_statistic"]["studies_per_patient"]["full"] == round(66 / 31, 3) == 2.129
+    assert cmp["per_statistic"]["studies_per_patient"]["full_inside_subset_ci95"] is False

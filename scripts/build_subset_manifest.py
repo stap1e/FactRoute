@@ -35,6 +35,9 @@ def main():
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--name", required=True, help="file name without extension")
     ap.add_argument("--boot", type=int, default=200, help="patient-cluster bootstrap draws")
+    ap.add_argument("--audit-only", action="store_true",
+                    help="recompute the audit JSON of an existing frozen manifest (the manifest and its "
+                         "hash are neither rewritten nor changed)")
     ap.add_argument("--parent-manifest", default=None,
                     help="restrict the eligible pool to the studies of another frozen subset manifest "
                          "(same split), e.g. a feature-extraction subset drawn from the pilot training "
@@ -65,8 +68,18 @@ def main():
     chosen = [e for e in entries if e.study_id in set(sel["studies"])]
     out_dir = output_dir(cfg, "phase3a", "manifests")
     path = os.path.join(out_dir, f"{args.name}.jsonl")
-    if os.path.exists(path):
+    if os.path.exists(path) and not args.audit_only:
         raise SystemExit(f"{path} exists: a frozen subset is never overwritten (choose another --name)")
+    if args.audit_only:
+        rows, sha = SB.read_manifest(path)                     # verifies the hash + sidecar
+        if len(rows) != args.target:
+            raise SystemExit(f"{path} holds {len(rows)} studies, --target says {args.target}")
+        want = {r["study_id"] for r in rows}
+        chosen = [e for e in entries if e.study_id in want]
+        if parent:
+            outside = want - {e.study_id for e in entries}
+            if outside:
+                raise SystemExit(f"{len(outside)} studies of the manifest are outside the parent subset")
     sha = SB.write_manifest(path, SB.manifest_rows(chosen, sel), {
         "label": "PILOT_ONLY", "name": args.name, "dataset": args.dataset, "split": args.split,
         "seed": args.seed, "target": args.target, "algorithm": sel["algorithm"],

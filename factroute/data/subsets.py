@@ -260,7 +260,7 @@ def cluster_bootstrap(entries, n_boot=200, seed=2026):
 
     def ratios(a):
         n = a[0]
-        res = {"studies_per_patient": P / n if n else np.nan,
+        res = {"studies_per_patient": n / P if n else np.nan,      # studies drawn / patients drawn
                "pa_share": a[1] / n if n else np.nan,
                "mean_findings_words": a[2] / n if n else np.nan,
                "eligible_binary_cells_per_study": a[3] / n if n else np.nan}
