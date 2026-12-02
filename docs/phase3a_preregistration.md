@@ -310,3 +310,49 @@ benchmark could not show this; no process of another project was involved.
   0.05 GPU-h.
 * No CheXbert number existed before the fix; the cost benchmark labelled
   16 reports in one batch and is not evidence.
+
+**A2 — 2026-12-02 13:40 UTC: instrument checks completed.**
+
+* GPU suite at `0dd61be`: 3 passed (model forward, LoRA round trip, label-batch
+  invariance of CheXbert on real reports).
+* `scripts/phase3a_verify_label_batches.py` on the actual B0 reports: 0 of
+  15,834 × 14 statuses differ between one whole-set batch and chunks of
+  8 / 16 / 32 / 64 / 128 (generated and reference reports).
+* B0 (pretrained, no adapter) versus a fresh step-0 LoRA adapter reloaded
+  through the trained-checkpoint path, 16 studies at `a76125a`
+  (`scripts/phase3a_verify_b0_b1_consistency.py`): **ENGINEERING_VERIFIED** —
+  identical frozen-path SHA-256, tokenizer and preprocessing; candidate
+  log-probabilities, report losses and 8 of 8 greedy generations identical
+  (max |Δ| = 0.0 on 214 records); a fresh B0 run reproduces the cached
+  `step0000` records exactly. The 0 % baseline and the trained checkpoints
+  therefore sit on one evaluation path.
+* The first attempt of that check (card 2, 11:42 UTC) crashed on a wrong
+  collator argument in its script; fixed in `a76125a`, re-run on card 1.
+
+**A3 — 2026-12-02 13:40 UTC: runs execute from a pinned worktree.** From
+11:41 UTC on, another process was editing and committing in the shared
+working tree. To keep every run on a clean revision, all GPU runs since then
+execute from a detached git worktree
+(`<outputs_root>/phase3a/code/phase3a_runs`: `0dd61be` for the checks and the
+B0 re-run, `a76125a` for the evaluations of steps 313–938 and the start of the
+final-checkpoint extraction, `2fba5a9` from 13:40 UTC). Between these
+revisions only analysis scripts, tests, docs and two helpers the evaluation
+and extraction paths do not call were changed (`git diff` per step in the
+reports). The pretrained-model feature extraction (10:03–13:21 UTC) ran from
+the shared tree: launched clean at `be12038`, its end-of-run label is
+`0ff8f07` (HEAD there when the cache was written, clean); its extraction path
+is byte-identical between the two.
+
+**A4 — 2026-12-02 13:40 UTC: supplementary cross-fitted decision threshold
+for the probes (§10 said "fixed at 0.5").** The first step-0 probe outputs
+showed the fixed 0.5 rule to be majority-biased: on the projected image
+representation, cardiomegaly reaches AUROC 0.85 while all 73 validation facts
+are decided positive, so every explicit negative counts as "probe wrong" and
+the candidate-state typing inherits the class imbalance. Added in `2fba5a9`
+and reported next to the fixed rule: a threshold cross-fitted inside the
+training rows (Youden's J on patient-grouped out-of-fold training scores,
+plateau cut at its middle). Validation is still scored once; C selection,
+features and support rule are unchanged; the candidate-state typing is given
+under both rules. The fixed-threshold results remain the preregistered
+primary; the decision was taken after seeing step-0 outputs of the
+pretrained model and before the step-1250 cache existed.
