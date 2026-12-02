@@ -36,7 +36,7 @@ import torch  # noqa: E402
 
 from factroute.utils.config import load_config, output_root, path_for, processed_dir, resolve_paths  # noqa: E402
 from factroute.utils.provenance import run_identity, write_json  # noqa: E402
-from factroute.utils.reproducibility import seed_everything  # noqa: E402
+from factroute.utils.reproducibility import set_seed  # noqa: E402
 from factroute.data.manifests import load_manifest  # noqa: E402
 from factroute.data.pair_builder import REPORT_INSTRUCTION, build_instances  # noqa: E402
 from factroute.data.collator import TaskCollator  # noqa: E402
@@ -155,7 +155,7 @@ def main():
     }
     recs_b0 = MN.score_rows(bb0, rows, batch_size=args.batch_score)
     col0 = TaskCollator(bb0.processor, max_length=cfg["training"]["sft_max_length"])
-    losses_b0 = {e.study_id: MN.teacher_forced_report_loss(bb0, col0, e)[0] for e in entries}
+    losses_b0 = {e.study_id: MN.teacher_forced_report_loss(bb0, col0, e, e.image_paths)[0] for e in entries}
     gens_b0 = generate_for_instances(
         bb0, build_instances(gen_entries, "report_sft"),
         max_new_tokens=args.max_new_tokens, do_sample=False, num_beams=1,
@@ -166,7 +166,7 @@ def main():
     # 2. Initialize B1 at step 0 (fresh LoRA Setting A, seed 2026), verify lora_B == 0,
     #    save adapter, then reload via adapter_path (exact step0313..step1250 eval path)
     with tempfile.TemporaryDirectory(prefix="b1_step0_check_") as tmpdir:
-        seed_everything(int(cfg.get("seed", 2026)))
+        set_seed(int(cfg.get("seed", 2026)))
         bb1_init = MedGemmaBackbone(
             model_dir=model_dir,
             torch_dtype=mcfg.get("torch_dtype", "bfloat16"),
@@ -199,7 +199,7 @@ def main():
         }
         recs_b1 = MN.score_rows(bb1, rows, batch_size=args.batch_score)
         col1 = TaskCollator(bb1.processor, max_length=cfg["training"]["sft_max_length"])
-        losses_b1 = {e.study_id: MN.teacher_forced_report_loss(bb1, col1, e)[0] for e in entries}
+        losses_b1 = {e.study_id: MN.teacher_forced_report_loss(bb1, col1, e, e.image_paths)[0] for e in entries}
         gens_b1 = generate_for_instances(
             bb1, build_instances(gen_entries, "report_sft"),
             max_new_tokens=args.max_new_tokens, do_sample=False, num_beams=1,
