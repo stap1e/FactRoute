@@ -327,6 +327,9 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
                "levels_raw_loglik": {c: fs.level(lb, c, kind="logp_raw", n_boot=n_boot, seed=seed)["V"] for c in DY.CONTROLS},
                # descriptive supplement in probability units: A, B, V as mean p(reference)
                "levels_probability": {c: fs.level(lb, c, kind="p_ref", n_boot=n_boot, seed=seed) for c in DY.CONTROLS},
+               # accuracy-based image advantage: acc(correct image) - acc(control); free of the answer
+               # sharpness that the log-likelihood and probability units carry
+               "accuracy_advantage": {c: fs.level(lb, c, kind="correct", n_boot=n_boot, seed=seed)["V"] for c in DY.CONTROLS},
                "V_probability_by_reference": {c: fs.strata(lambda m, c=c: fs.level(lb, c, kind="p_ref", mask=m, n_boot=n_boot, seed=seed)["V"])
                                               for c in DY.CONTROLS},
                "V_by_reference": {c: fs.strata(lambda m, c=c: fs.level(lb, c, mask=m, n_boot=n_boot, seed=seed)["V"])
@@ -385,6 +388,7 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
                 lambda m, c=c, a=a, b=b: fs.contrast(a, b, c, mask=m, n_boot=n_boot, seed=seed)["dV"])
             con["d_accuracy_correct_image"] = fs.contrast(a, b, c, kind="correct")["dA"]
             con["d_accuracy_control"] = fs.contrast(a, b, c, kind="correct")["dB"]
+            con["d_accuracy_advantage"] = fs.contrast(a, b, c, kind="correct")["dV"]
             out["contrasts"].append(con)
         pcon = DY.pair_discrimination_contrast(selected_runs[a]["records"], selected_runs[b]["records"],
                                                n_boot=n_boot, seed=seed)
