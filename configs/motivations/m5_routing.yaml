@@ -1,2 +1,3 @@
 motivation: m5_routing
-status: PLANNED (Phase 4+) — only after M4 shows stable supervision differences
+status: PLANNED (Phase 5) — matched-budget reverse-routing falsification control; only after the formal H3 gate passes
+router: routing.router.reverse_router   # weights only; no trainable router exists

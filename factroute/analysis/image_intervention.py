@@ -9,6 +9,8 @@ CORRECT-change rate (output changing is not understanding).
 import numpy as np
 from PIL import Image
 
+from ..data import label_semantics as LS
+
 
 def blank_image(size=(896, 896)):
     return Image.new("RGB", size, (0, 0, 0))
@@ -24,14 +26,27 @@ def random_patient_image(pool, rng):
     return Image.open(rng.choice(pool)).convert("RGB")
 
 
+def binary_polarity(entry, condition):
+    """'positive' | 'negative' | None — the BINARY supervision eligibility of one
+    label cell (data.label_semantics): None masks unlabelled, merged-zero,
+    uncertain, unlabelled and conflicting cells."""
+    return LS.supervision_eligibility(LS.resolve_label(entry, condition))["binary"]
+
+
 def matched_counterfactual_pairs(entries, condition, seed=2026):
     """Pairs (positive study, negative study) matched on view position and
     WITHOUT the other condition-positive confounds (greedy on co-occurring
     positives). In-distribution; images from the TEST pool are excluded here —
-    callers pass train-split entries."""
+    callers pass train-split entries.
+
+    Both sides must be supervision-eligible: the negative image carries an
+    EXPLICIT negative label, never a stored 0.0 that carries no labeler polarity
+    (task A). Training pairs are built by data.matched_pairs (task F), which adds
+    patient, split and matching-quality constraints; this helper serves the M3
+    analysis code only."""
     rng = np.random.default_rng(seed)
-    pos = [e for e in entries if e.labels.get(condition) == 1.0]
-    neg = [e for e in entries if e.labels.get(condition) == 0.0]
+    pos = [e for e in entries if binary_polarity(e, condition) == LS.BINARY_POSITIVE]
+    neg = [e for e in entries if binary_polarity(e, condition) == LS.BINARY_NEGATIVE]
     pairs = []
     for p in pos:
         cands = [n for n in neg if n.views[0] == p.views[0]]

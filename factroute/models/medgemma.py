@@ -21,6 +21,9 @@ import torch
 from ..constants import GEMMA_EOS_TOKEN_IDS
 from .lora import apply_lora, assert_vision_frozen
 from .verifier import FACT_OPTIONS, VERDICT_OPTIONS, option_first_token_ids, option_probabilities
+from .candidate_scoring import (continuation_ids, sequence_log_probs, sequence_log_probs_tensor,
+                                normalise_scores, candidate_probabilities)
+from .layer_features import layer_index
 
 _DTYPE = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
 _FEATURE_FORWARD_KEYS = ("input_ids", "attention_mask", "pixel_values", "token_type_ids")
@@ -96,7 +99,26 @@ class MedGemmaBackbone:
             self._enable_gradient_checkpointing()
         self.model.eval()
         self._introspect_modules()
+        if not self.feature_path_trainable():
+            self._run_frozen_vision_without_grad()
         return self
+
+    def _run_frozen_vision_without_grad(self):
+        """Setting A: run the frozen vision tower + projector under no_grad.
+
+        With gradient checkpointing, the reentrant checkpoint makes the vision
+        inputs require grad, so a FROZEN SigLIP kept its activations for a
+        backward that can never reach it: one image fitted in 24 GB, the four
+        of a ranking pair did not (observed). Forward values are unchanged;
+        only the unreachable graph is dropped. Nothing happens under settings
+        B/C, where the vision path is trainable."""
+        for mod in (self._vision_tower, self._projector):
+            orig = mod.forward
+
+            def frozen(*args, _orig=orig, **kwargs):
+                with torch.no_grad():
+                    return _orig(*args, **kwargs)
+            mod.forward = frozen
 
     def is_peft(self):
         from peft import PeftModel
@@ -210,14 +232,27 @@ class MedGemmaBackbone:
     # -------------------------------------------------------------- generation
     def generate_report(self, batch, max_new_tokens=256, do_sample=False,
                         num_beams=1, postprocess=None):
-        """batch: {"images": list[list[PIL]], "texts": list[str]} -> list[str]."""
+        """batch: {"images": list[list[PIL]], "texts": list[str]} -> list[str].
+
+        `images` stays NESTED (one list per text): the processor assigns each
+        text its own images that way. A batch whose rows all have no images is
+        a text-only prompt (B6, the M0 no-image condition): the processor must
+        then receive None, not an empty list. A batch that mixes rows with and
+        without images is refused."""
         self.processor.tokenizer.padding_side = "left"
         texts = [self.processor.apply_chat_template(
             [{"role": "user", "content": (
                 [{"type": "image"}] * len(imgs) + [{"type": "text", "text": t}])}],
             add_generation_prompt=True, tokenize=False)
             for imgs, t in zip(batch["images"], batch["texts"])]
-        inputs = self.processor(text=texts, images=batch["images"], padding=True,
+        counts = {len(row) for row in batch["images"]}
+        if counts == {0}:
+            images = None
+        elif 0 in counts:
+            raise ValueError("a generation batch must not mix rows with and without images")
+        else:
+            images = batch["images"]
+        inputs = self.processor(text=texts, images=images, padding=True,
                                 add_special_tokens=False, return_tensors="pt")
         inputs = {k: v.to(self.device_name) for k, v in inputs.items()}
         gen = self.model.generate(
@@ -272,6 +307,279 @@ class MedGemmaBackbone:
         probs, arg = self._constrained_readout(text, images, "verdict")
         return {"probabilities": probs.tolist(), "argmax": arg,
                 "options": VERDICT_OPTIONS}
+
+    # ------------------------------------------------------ sequence scoring (M0)
+    def _user_content(self, text, images=None, context=None):
+        """[context] + one image placeholder per image + the question / instruction."""
+        return ([{"type": "text", "text": context}] if context else []) \
+            + [{"type": "image"}] * len(images or []) + [{"type": "text", "text": text}]
+
+    def prompt_text(self, text, images=None, context=None, add_generation_prompt=True):
+        """Chat-rendered prompt (not tokenised) for one user turn."""
+        return self.processor.apply_chat_template(
+            [{"role": "user", "content": self._user_content(text, images, context)}],
+            add_generation_prompt=add_generation_prompt, tokenize=False)
+
+    def _encode_candidates(self, prompt, images, candidates, verify=True):
+        """Rows prompt + candidate, tokenised once for the prompt (image tokens
+        expanded by the processor) and extended with each candidate's tokens.
+
+        `verify` re-encodes the first candidate through the processor and
+        requires the two routes to agree, so a processor change that alters the
+        expansion fails loudly instead of scoring a shifted span.
+        """
+        proc, tok = self.processor, self.processor.tokenizer
+        base = proc(text=[prompt], images=images or None, padding=False,
+                    add_special_tokens=False, return_tensors="pt")
+        prefix_ids = base.input_ids[0].tolist()
+        tt = getattr(base, "token_type_ids", None)
+        tt = tt[0].tolist() if tt is not None else None
+        encs = []
+        for i, cand in enumerate(candidates):
+            cand_ids = continuation_ids(tok, prompt, cand)        # prefix-verified
+            if i == 0 and verify:
+                full = proc(text=[prompt + cand], images=images or None, padding=False,
+                            add_special_tokens=False, return_tensors="pt").input_ids[0].tolist()
+                if full != prefix_ids + cand_ids:
+                    raise RuntimeError("prompt + candidate does not tokenise as prompt tokens "
+                                       "followed by the candidate tokens")
+            encs.append({"ids": prefix_ids + cand_ids,
+                         "tt": (tt + [0] * len(cand_ids)) if tt is not None else None,
+                         "prefix": len(prefix_ids)})
+        pix = getattr(base, "pixel_values", None)
+        return encs, (pix if pix is not None else None)
+
+    def _score_rows(self, rows, grad=False, batch_size=None):
+        """Total log-likelihood of every row.
+
+        rows: dicts with ids / tt / prefix / pixel_values (the row's own image(s),
+        None for a text-only row; a call must not mix both kinds). Always in eval
+        mode, so LoRA dropout cannot make two images of a pair differ by noise;
+        grad=True keeps the graph (the ranking objective). Returns a float list
+        (grad=False) or a (n_rows,) tensor (grad=True). `batch_size` rows per
+        forward (default: all rows).
+        """
+        tok = self.processor.tokenizer
+        pad = tok.pad_token_id
+        dev = self.device_name
+        step = int(batch_size) if batch_size else len(rows)
+        was_training = self.model.training
+        self.model.eval()
+        out = []
+        try:
+            for i in range(0, len(rows), step):
+                chunk = rows[i:i + step]
+                width = max(len(e["ids"]) for e in chunk)
+                ids = torch.tensor([e["ids"] + [pad] * (width - len(e["ids"])) for e in chunk],
+                                   dtype=torch.long)
+                attn = torch.tensor([[1] * len(e["ids"]) + [0] * (width - len(e["ids"]))
+                                     for e in chunk], dtype=torch.long)
+                kwargs = {"input_ids": ids.to(dev), "attention_mask": attn.to(dev),
+                          "use_cache": False}
+                if chunk[0]["tt"] is not None:
+                    kwargs["token_type_ids"] = torch.tensor(
+                        [e["tt"] + [0] * (width - len(e["tt"])) for e in chunk],
+                        dtype=torch.long).to(dev)
+                pix = [e.get("pixel_values") for e in chunk]
+                if any(p is not None for p in pix):
+                    if not all(p is not None for p in pix):
+                        raise ValueError("a scoring batch must not mix image and text-only rows")
+                    kwargs["pixel_values"] = torch.cat([p.to(dev) for p in pix])  # row-major
+                if grad:
+                    scores = sequence_log_probs_tensor(self.model(**kwargs).logits, ids.to(dev),
+                                                       [e["prefix"] for e in chunk],
+                                                       [len(e["ids"]) for e in chunk])
+                    out.append(scores)
+                else:
+                    with torch.no_grad():
+                        logits = self.model(**kwargs).logits
+                    out += sequence_log_probs(logits, ids.to(dev), [e["prefix"] for e in chunk],
+                                              [len(e["ids"]) for e in chunk])
+        finally:
+            self.model.train(was_training)
+        return torch.cat(out) if grad else out
+
+    @staticmethod
+    def _pack_candidates(candidates, scores, n_tokens, **extra):
+        return {"candidates": list(candidates), "n_tokens": list(n_tokens),
+                "log_prob": normalise_scores(scores, n_tokens, "sum"),
+                "log_prob_per_token": normalise_scores(scores, n_tokens, "mean"),
+                "probabilities": candidate_probabilities(scores),
+                "argmax": int(max(range(len(scores)), key=lambda k: scores[k])),
+                **extra}
+
+    @torch.no_grad()
+    def score_questions(self, questions, images=None, candidates=FACT_OPTIONS, context=None,
+                        batch_size=12, verify=True):
+        """Sequence log-likelihood of every candidate for every question.
+
+        One list per question: {candidates, n_tokens, log_prob (total),
+        log_prob_per_token, probabilities (softmax of the totals), argmax,
+        n_images, context}. The answer scoring is identical across image
+        interventions because only `images` (and optionally `context`) change.
+
+        Every question is scored in its OWN forward (its candidates form the
+        batch): bf16 forwards are not batch-invariant (differences of ~0.1 nats
+        were measured between batch compositions), so a question must always sit
+        in the same batch whatever the condition.
+        """
+        out = []
+        for q in questions:
+            prompt = self.prompt_text(q, images, context)
+            encs, pix = self._encode_candidates(prompt, images, candidates, verify=verify)
+            scores = self._score_rows([{**e, "pixel_values": pix} for e in encs],
+                                      grad=False, batch_size=batch_size)
+            out.append(self._pack_candidates(
+                candidates, scores, [len(e["ids"]) - e["prefix"] for e in encs],
+                n_images=len(images or []), context=context))
+        return out
+
+    def score_candidates(self, question, images=None, candidates=FACT_OPTIONS, context=None,
+                         batch_size=12):
+        """Sequence log-likelihood of each candidate answer for one question."""
+        return self.score_questions([question], images, candidates, context, batch_size)[0]
+
+    def answer_scores(self, questions, images_list, candidates=("YES", "NO"), grad=True):
+        """(n_questions, n_candidates) total log-likelihoods, one image set per
+        question — the training readout of the ranking objective (task F).
+
+        grad=True keeps the graph so the loss reaches the LoRA weights; the
+        forward still runs in eval mode, so the two images of a pair are scored
+        under identical weights and without dropout noise.
+        """
+        questions, images_list = list(questions), list(images_list)
+        if len(questions) != len(images_list):
+            raise ValueError("one image set per question")
+        rows = []
+        for q, imgs in zip(questions, images_list):
+            prompt = self.prompt_text(q, imgs, None)
+            encs, pix = self._encode_candidates(prompt, imgs, candidates, verify=False)
+            rows += [{**e, "pixel_values": pix} for e in encs]
+        # one row per forward when the graph is kept: a pair's four rows together
+        # exhausted a 24 GB card; separate forwards keep the graph and bound memory
+        scores = self._score_rows(rows, grad=grad, batch_size=1 if grad else None)
+        if not grad:
+            scores = torch.tensor(scores, dtype=torch.float32)
+        return scores.view(len(questions), len(candidates))
+
+    # ------------------------------------------------------ layer-wise features (M3)
+    def _hidden_all(self, user_content, images, fractions):
+        """Forward of ONE user turn with hidden states at `fractions` of the depth.
+
+        Returns (layers {fraction: (T, D) on the device}, image_mask (T,), attention_mask (T,),
+        n_layers).
+        Always in eval mode (dropout off); the graph is kept when grad is enabled
+        by the caller."""
+        prompt = self.processor.apply_chat_template([{"role": "user", "content": user_content}],
+                                                    add_generation_prompt=True, tokenize=False)
+        enc = self.processor(text=[prompt], images=images or None, padding=False,
+                             add_special_tokens=False, return_tensors="pt")
+        dev = self.device_name
+        tt = getattr(enc, "token_type_ids", None)
+        ids = enc.input_ids
+        attn = getattr(enc, "attention_mask", None)
+        kwargs = {"input_ids": ids.to(dev), "output_hidden_states": True, "use_cache": False}
+        if attn is not None:
+            kwargs["attention_mask"] = attn.to(dev)
+        if tt is not None:
+            kwargs["token_type_ids"] = tt.to(dev)
+        pix = getattr(enc, "pixel_values", None)
+        if pix is not None:
+            kwargs["pixel_values"] = pix.to(dev)
+        was_training = self.model.training
+        self.model.eval()
+        try:
+            hidden = self.model(**kwargs).hidden_states
+        finally:
+            self.model.train(was_training)
+        n_layers = len(hidden) - 1
+        image_mask = ((tt[0] == 1).to(dev) if tt is not None
+                      else torch.zeros(ids.shape[1], dtype=torch.bool, device=dev))
+        if attn is not None:
+            image_mask = image_mask & (attn[0] == 1).to(dev)
+        attn_mask = ((attn[0] == 1).to(dev) if attn is not None
+                     else torch.ones(ids.shape[1], dtype=torch.bool, device=dev))
+        return ({f: hidden[layer_index(n_layers, f)][0] for f in fractions}, image_mask,
+                attn_mask, n_layers)
+
+    def pooled_embeddings(self, images=None, texts=None, fraction=1.0):
+        """L2-normalised mean-pooled hidden state at `fraction` of the depth,
+        WITH the graph (the alignment objective, B3).
+
+        images: one study's images -> the image tokens of the image-only prompt
+        (no question, no fact: nothing of a gold answer enters the image side);
+        texts: statements -> one embedding per statement (mean over its tokens).
+        """
+        if (images is None) == (texts is None):
+            raise ValueError("pass either images or texts")
+        fraction = (float(fraction),)
+        if images is not None:
+            layers, image_mask, _, _ = self._hidden_all([{"type": "image"}] * len(images),
+                                                        images, fraction)
+            vec = layers[fraction[0]][image_mask.to(layers[fraction[0]].device)].mean(0).unsqueeze(0)
+        else:
+            rows = []
+            for text in texts:
+                layers, _, attn, _ = self._hidden_all([{"type": "text", "text": text}], None,
+                                                      fraction)
+                h = layers[fraction[0]]
+                rows.append(h[attn.to(h.device)].mean(0))
+            vec = torch.stack(rows)
+        return torch.nn.functional.normalize(vec.float(), dim=-1)
+
+    @torch.no_grad()
+    def extract_hidden_states(self, images=None, question=None, fractions=(0.25, 0.5, 0.75, 1.0)):
+        """Language-model hidden states of ONE prompt at `fractions` of the depth.
+
+        The prompt is the generation prompt for `images` (and `question`, when
+        given); nothing about any reference label enters it. Returns
+          n_layers       number of text layers (the hidden-state tuple has n_layers + 1 entries)
+          layers         {fraction: (T, D) float32 CPU tensor}; index i of the model's
+                         tuple is 0 = embeddings and n_layers = final output
+          image_mask     (T,) bool over the image tokens
+          question_span  (start, end) token span of the question, or None
+        Refuses a backbone with trainable parameters: probe features must come
+        from a frozen model.
+        """
+        if any(p.requires_grad for p in self.model.parameters()):
+            raise RuntimeError("the backbone is not frozen: probe features come from a frozen model")
+        if not images and question is None:
+            raise ValueError("an image or a question is needed")
+        fractions = tuple(float(f) for f in fractions)
+        content = (self._user_content(question, images, None) if question is not None
+                   else [{"type": "image"}] * len(images))
+        layers, image_mask, _, n_layers = self._hidden_all(content, images, fractions)
+        prompt = self.processor.apply_chat_template([{"role": "user", "content": content}],
+                                                    add_generation_prompt=True, tokenize=False)
+        enc = self.processor(text=[prompt], images=images or None, padding=False,
+                             add_special_tokens=False, return_tensors="pt")
+        span = (self.question_span(prompt, question, enc.input_ids[0].tolist())
+                if question is not None else None)
+        return {"n_layers": n_layers,
+                "layers": {f: layers[f].float().cpu() for f in fractions},
+                "image_mask": image_mask.cpu(), "question_span": span, "prompt": prompt}
+
+    def question_span(self, prompt, question, full_ids):
+        """Token span of `question` inside the tokenised `prompt`.
+
+        The question's tokens are LOCATED in the real full token ids and must
+        occur exactly once; a template or image expansion that shifts positions
+        cannot silently move the span (counting tokens of the pieces does not
+        work: the image placeholder tokenises to one token more on its own than
+        in context). Raises when the span cannot be verified.
+        """
+        tok = self.processor.tokenizer
+        if question not in prompt:
+            raise ValueError("the question is not part of the prompt")
+        q_ids = list(tok(question, add_special_tokens=False).input_ids)
+        if not q_ids:
+            raise ValueError("the question produced no tokens")
+        hits = [i for i in range(len(full_ids) - len(q_ids) + 1)
+                if list(full_ids[i:i + len(q_ids)]) == q_ids]
+        if len(hits) != 1:
+            raise RuntimeError(f"the question tokens occur {len(hits)} times in the prompt: the "
+                               "question span cannot be verified")
+        return hits[0], hits[0] + len(q_ids)
 
     # ------------------------------------------------------------- persistence
     def save_adapter(self, path):

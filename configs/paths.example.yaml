@@ -1,0 +1,30 @@
+# TEMPLATE for the machine-local paths file. Copy it and fill in the host paths:
+#
+#     cp configs/paths.example.yaml configs/paths.yaml
+#
+# configs/paths.yaml is gitignored on purpose: it is the ONLY file allowed to
+# hold host-specific paths, so it never belongs in a commit. Every script
+# reads it through path KEYS (e.g. "medgemma_dir", "outputs_root"); nothing
+# else in the repository may hardcode a host path. A key that an older local
+# file predates falls back to the documented default where one exists.
+#
+# Relative values resolve against the repository root; absolute values are
+# used as-is. Point outputs_root / figures_root at a large disk: checkpoints,
+# caches, metrics and figures must not land on a nearly full system disk.
+paths:
+  # MedGemma weights (local directory; nothing is downloaded at run time)
+  medgemma_dir: /path/to/models/medgemma-1.5-4b-it
+  # CheXpert/CheXbert checkpoint zoo (stanford/chexbert/chexbert.pth)
+  ckpt_zoo_dir: /path/to/checkpoints
+  # MIMIC-CXR, Chen annotation format: annotation.json + mimic_cxr_jpg/ (READ-ONLY)
+  mimic_root: /path/to/mimic_cxr_chen
+  # Official MIMIC-CXR tables (READ-ONLY): mimic-cxr-2.0.0-{chexpert,split,metadata}.csv.
+  # chexpert.csv is the explicit-negative label source: 0.0 = negated mention,
+  # blank = no labeler polarity (the Chen annotation folds blank into 0.0).
+  mimic_official_dir: /path/to/MIMIC-CXR
+  # IU X-ray, Chen annotation format: annotation.json + images/ (READ-ONLY)
+  iu_root: /path/to/iu_x-ray_chen
+  # outputs of this repo (written):
+  outputs_root: /path/to/large-disk/FactRoute/outputs    # run dirs, weights, metrics, probes, logs
+  figures_root: /path/to/large-disk/FactRoute/figures    # experiment figures
+  processed_root: data/processed                         # derived manifests (small, fixed size)

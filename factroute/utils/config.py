@@ -1,12 +1,14 @@
 """Config loading: YAML files with `inherit_base` chaining + paths.yaml lookup.
 
 Contract: configs are plain dicts; machine-specific absolute paths come only
-from configs/paths.yaml and are reached through path KEYS (e.g. "medgemma_dir",
-"outputs_root"), never inline strings. `load_config(path)` resolves the
-`inherit_base` chain (child overrides parent), and `resolve_paths(cfg)` injects
-a "resolved" dict. Scripts never build `outputs/...` or `data/processed/...`
-strings themselves: they call output_dir / figures_dir / processed_dir, so
-moving the output disk is a one-line change in paths.yaml.
+from the machine-local, gitignored configs/paths.yaml (tracked template:
+configs/paths.example.yaml) and are reached through path KEYS (e.g.
+"medgemma_dir", "outputs_root"), never inline strings. `load_config(path)`
+resolves the `inherit_base` chain (child overrides parent), and
+`resolve_paths(cfg)` injects a "resolved" dict. Scripts never build
+`outputs/...` or `data/processed/...` strings themselves: they call
+output_dir / figures_dir / processed_dir, so moving the output disk is a
+one-line change in paths.yaml.
 """
 import copy
 import os
@@ -46,11 +48,24 @@ def _merge(base, child):
 
 
 def resolve_paths(cfg, repo_root=None):
-    """Inject cfg["resolved_paths"] from configs/paths.yaml by key."""
+    """Inject cfg["resolved_paths"] from the machine-local paths file by key.
+
+    The file (`paths_file`, default configs/paths.yaml) is NOT tracked: it is
+    the only place host paths may live. A fresh clone copies the tracked
+    template configs/paths.example.yaml to it and fills in the host paths; a
+    missing file is an error that names the template, never a silent fallback.
+    """
     root = repo_root or REPO_ROOT
     paths_file = cfg.get("paths_file", "configs/paths.yaml")
-    paths = _load_yaml(os.path.join(root, paths_file))["paths"]
-    cfg["resolved_paths"] = dict(paths)
+    path = os.path.join(root, paths_file)
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"{paths_file} not found under {root}: it is the machine-local, gitignored paths "
+            "file. Copy configs/paths.example.yaml to configs/paths.yaml and set the host paths.")
+    loaded = _load_yaml(path)
+    if not isinstance(loaded.get("paths"), dict):
+        raise ValueError(f"{paths_file} must hold a 'paths:' mapping of key -> path")
+    cfg["resolved_paths"] = dict(loaded["paths"])
     cfg["repo_root"] = root
     return cfg
 

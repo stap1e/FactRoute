@@ -5,7 +5,7 @@
 
 ## Repository decision (spec §4 "如果当前已经存在相关仓库")
 
-FactRoute is a NEW repo (`/home/hongyu/FactRoute`), not an in-place extension
+FactRoute is a NEW repo (`<repo>`), not an in-place extension
 of the host's existing RGRSI project: RGRSI is mid-experiment (running GPU
 chains, frozen files, benchmark-comparability invariants) and serves a
 different research question. Verified MedGemma behaviours (chat-template
@@ -37,10 +37,37 @@ provenance-validated cache) -> `evidence_annotation` (rule table) -> M1
 statistics; `verification_candidates` + `claim_text` (three-verdict-class
 candidate construction for §9.4); `analysis.*` (image/oracle interventions,
 per-task gradient cosine, learning dynamics); `routing.*` (trivial routers +
-study-cluster-bootstrapped H3 gate; trainable router absent by design).
+study-cluster-bootstrapped H3 smoke gate; trainable router absent by design).
+
+Added by the hypothesis-driven task (2026-12-01), one-directional
+data -> models -> losses -> training -> evaluation -> analysis:
+
+* data: `label_sources` (official MIMIC tables, read-only), `label_semantics`
+  (clinical polarity from stored + explicit labels, supervision eligibility),
+  `fact_qa` (standard questions, class-balanced interleaving), `verification`
+  (targets the label sources justify), `alignment` (42-statement vocabulary,
+  truth-aware contrastive groups), `matched_pairs` (positive–negative pairs,
+  three pairings), `streams` (arm composition + exposure), `evidence_filter`
+  (M2 arms A–E); `StreamDataset`, `RankCollator` / `AlignCollator` /
+  `StreamCollator`; per-token `loss_weights` in `TaskCollator`.
+* models: `candidate_scoring` (whole-answer sequence log-likelihood),
+  `layer_features` (depth mapping, pooling, feature-cache keys),
+  `probing` (probe fitting with validation-only selection, controls, undefined
+  metrics); `MedGemmaBackbone.score_questions` / `answer_scores` /
+  `pooled_embeddings` / `extract_hidden_states`; the frozen vision path runs
+  under `no_grad` in setting A.
+* losses: `fact_qa_loss`, `weighted_report_loss`, `ranking_loss`; rectangular
+  `info_nce_loss` with a NaN-free masked sum.
+* training: `Trainer(stream_objectives=, stream_weights=)` for mixed streams,
+  adapter-only snapshots, `training.objectives` (rank / align).
+* evaluation: `visual_dependency` (M0), `fact_conditioned` (task G),
+  `hallucination_taxonomy`, `independent_labels`; sequence-scored B7 readout.
+* analysis: `failure_states` (three-instrument candidate states),
+  `repair_matrix_analysis` (formal H3 gate, power), `strata` (train-defined
+  generalization strata).
 
 Outputs live under `outputs_root` / `figures_root` from configs/paths.yaml —
-on this host `/data/lhy_data/FactRoute/` (the system disk is full). Nothing
+on this host `<data_root>/FactRoute/` (the system disk is full). Nothing
 writes weights, caches or figures under `/home` anymore.
 
 ## Verified backbone behaviour (transformers 5.8.0, local weights)

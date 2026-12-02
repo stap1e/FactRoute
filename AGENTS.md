@@ -18,7 +18,8 @@ router without the H3 gate passing first.
 * The host runs OTHER projects' chains on fixed cards; check before you start.
 
 ## Invariants
-* Machine-specific paths live ONLY in `configs/paths.yaml`.
+* Machine-specific paths live ONLY in `configs/paths.yaml` (gitignored, never
+  committed; the tracked template is `configs/paths.example.yaml`).
 * Always tokenise with `add_special_tokens=False` (chat template emits
   `<bos>`; defaults double-add it). Generation eos stays `[1, 106]`.
 * Label masks are prefix-verified — `build_labels` raises on drift instead

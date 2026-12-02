@@ -1,0 +1,8 @@
+method: m2_c_random_removal
+# M2 arm C — budget-matched random removal (same number of fact-bearing sentences as arm B) (task E). Rule-based, UNAUDITED instrument:
+# no scientific claim before the human audit of the removed sentences.
+task: report_sft
+report_source: {arm: C}
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

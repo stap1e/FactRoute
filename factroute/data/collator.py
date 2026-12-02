@@ -59,7 +59,6 @@ def truncate_keep_tail(ids: List[int], labels: List[int], max_len: int,
     labels[keep:] = labels[-len(tail):]
     return True
 
-
 def pad_rows(rows, pad_value, max_len=None):
     if max_len is not None:
         rows = [r[:max_len] for r in rows]
@@ -121,7 +120,7 @@ class TaskCollator:
 
     # -- main ---------------------------------------------------------------
     def __call__(self, batch):
-        ids_list, labels_list, tt_list, pix = [], [], [], []
+        ids_list, labels_list, tt_list, pix, weights_list = [], [], [], [], []
         n_trunc = 0
         for inst in batch:
             target = inst["target_text"]
@@ -142,12 +141,18 @@ class TaskCollator:
             labels, _plen, _ok = build_labels(prompt_ids, full_ids, self.pad_id)
             if all(x == IGNORE_INDEX for x in labels):
                 raise ValueError(f"instance {inst.get('study_id')}: empty loss region")
-            if truncate_keep_tail(full_ids, labels, self.max_len, self._turn_tail(full_ids)):
+            tail = self._turn_tail(full_ids)
+            weights = self._target_weights(inst, full_ids, _plen, tail)
+            if truncate_keep_tail(full_ids, labels, self.max_len, tail):
                 n_trunc += 1
                 del tt_ids[self.max_len:]
+                if weights is not None:                    # same cut as ids / labels
+                    weights[max(0, self.max_len - len(tail)):] = weights[-len(tail):]
             ids_list.append(full_ids)
             labels_list.append(labels)
             tt_list.append(tt_ids)
+            if weights is not None:
+                weights_list.append(weights)
             if images:
                 pix.append(full_enc.pixel_values)
 
@@ -163,8 +168,85 @@ class TaskCollator:
             "study_ids": [b.get("study_id") for b in batch],
             "tasks": [b["task"] for b in batch],
         }
+        if weights_list:                       # M2 arm E: per-token loss weights (task E)
+            if len(weights_list) != len(batch):
+                raise ValueError("either every instance of a batch carries target weights or none")
+            out["loss_weights"] = torch.tensor(pad_rows(weights_list, 0.0, self.max_len),
+                                               dtype=torch.float32)
         if pix:
             out["pixel_values"] = torch.cat(pix, dim=0)
         if n_trunc:
             out["n_truncated"] = n_trunc
         return out
+
+    def _target_weights(self, inst, full_ids, prefix_len, tail):
+        """Per-position loss weights of one instance: `target_weights` (one per
+        TARGET token) placed on the target tokens right in front of the turn
+        tail (weight 1); everything before them (prompt, separators) gets 0.
+        None when the instance carries no weights. The target tokens are
+        located by re-tokenising the target text; a mismatch raises instead of
+        shifting the mask."""
+        tw = inst.get("target_weights")
+        if tw is None:
+            return None
+        target_ids = list(self.processor.tokenizer(inst["target_text"],
+                                                   add_special_tokens=False).input_ids)
+        end = len(full_ids) - len(tail)
+        start = end - len(target_ids)
+        if start < prefix_len or full_ids[start:end] != target_ids:
+            raise ValueError(f"instance {inst.get('study_id')}: the target tokens were not found "
+                             "in front of the turn tail; refusing to place loss weights")
+        if len(tw) != len(target_ids):
+            raise ValueError(f"instance {inst.get('study_id')}: {len(tw)} target weights for "
+                             f"{len(target_ids)} target tokens")
+        return [0.0] * start + [float(w) for w in tw] + [1.0] * len(tail)
+
+
+class RankCollator:
+    """Batches of ranking items (task F): no tokenisation here — the objective
+    scores both images of every pair itself (training.objectives.rank_objective)."""
+
+    def __call__(self, batch):
+        if any(b.get("kind") != "rank_cf" for b in batch):
+            raise ValueError("RankCollator received a non-ranking item")
+        return {"kind": "rank_cf", "tasks": [b["task"] for b in batch],
+                "questions": [b["question"] for b in batch],
+                "pos_images": [b["pos_images"] for b in batch],
+                "neg_images": [b["neg_images"] for b in batch],
+                "pair_ids": [b["pair_id"] for b in batch],
+                "study_ids": [b["study_id"] for b in batch]}
+
+
+class AlignCollator:
+    """Batches of alignment groups (B3): the images of every study of the group(s)
+    and the truth of the 42 statements for each of them. No tokenisation here."""
+
+    def __call__(self, batch):
+        if any(b.get("kind") != "align" for b in batch):
+            raise ValueError("AlignCollator received a non-alignment item")
+        return {"kind": "align", "tasks": ["align"] * sum(len(b["study_ids"]) for b in batch),
+                "images_list": [imgs for b in batch for imgs in b["images_list"]],
+                "truth": [row for b in batch for row in b["truth"]],
+                "study_ids": [s for b in batch for s in b["study_ids"]]}
+
+
+class StreamCollator:
+    """Routes a (single-kind) batch to the token collator or to the collator of
+    its stream. Mixed batches are refused: an optimizer step mixes streams
+    through gradient accumulation, never inside one forward."""
+
+    def __init__(self, task_collator, rank_collator=None, align_collator=None):
+        self.task = task_collator
+        self.rank = rank_collator or RankCollator()
+        self.align = align_collator or AlignCollator()
+
+    def __call__(self, batch):
+        kinds = {b.get("kind") for b in batch}
+        if kinds == {"align"}:
+            return self.align(batch)
+        if kinds == {"rank_cf"}:
+            return self.rank(batch)
+        if kinds == {None}:
+            return self.task(batch)
+        raise ValueError(f"a batch must hold one stream kind (got {sorted(map(str, kinds))}); "
+                         "use per_device_batch_size = 1 for mixed streams")

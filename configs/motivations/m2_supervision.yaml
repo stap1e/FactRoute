@@ -1,5 +1,10 @@
 motivation: m2_supervision
-status: PLANNED (Phase 3) — needs evidence-filtered report reconstruction
-requirements:
-  - rebuild training report sequences (not label masking alone)
-  - arms: M2-A..M2-E with matched length/compute controls
+status: INFRASTRUCTURE READY (task E), scientific use BLOCKED pending the human audit of the
+  rule-based sentence evidence classification
+arms:
+  - configs/motivations/m2_a_original.yaml
+  - configs/motivations/m2_b_evidence_removal.yaml
+  - configs/motivations/m2_c_random_removal.yaml
+  - configs/motivations/m2_d_prior_only.yaml
+  - configs/motivations/m2_e_token_masking.yaml   # blocked without --allow-unaudited-spans
+train: scripts/train.py -c <arm config>   # writes report_source_audit.json next to the run

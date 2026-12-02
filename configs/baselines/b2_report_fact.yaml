@@ -1,8 +1,9 @@
 method: b2_report_fact
-# Phase 3 (needs MultitaskTrainer run script; authorised scope stops at
-# infrastructure + smoke, so no full run is scheduled for B2-B5 yet)
-tasks: [report, fact]
+# B2 = report SFT + GENERATIVE fact QA, interleaved through the language model
+# (task D). NOT the frozen-projector classification head of v1: under LoRA
+# setting A that head's loss cannot reach the report model.
+tasks: [report, fact_qa]
+fact_qa: {per_report: 1.0, max_per_study: 2}   # QA instances per report; cap per study
 inherit_base: configs/models/medgemma_1_5_4b.yaml
 dataset: mimic_cxr
 lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
-loss_weights: {report: 1.0, fact: 1.0}

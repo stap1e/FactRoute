@@ -1,6 +1,11 @@
 method: b3_report_align
-tasks: [report, align]          # Phase 3
+# B3 = report SFT + shared-backbone image-fact alignment (data.alignment):
+# image-only embeddings vs a fixed vocabulary of 42 canonical statements, both
+# from the same language model; unknown truth is never a negative.
+streams:
+  report: {source: full}
+  align: {per_report: 0.5, group_size: 4}
+  weights: {report_sft: 1.0, align: 1.0}
 inherit_base: configs/models/medgemma_1_5_4b.yaml
 dataset: mimic_cxr
 lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
-loss_weights: {report: 1.0, align: 1.0}

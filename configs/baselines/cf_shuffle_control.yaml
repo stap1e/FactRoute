@@ -1,0 +1,10 @@
+method: cf_shuffle_control
+# report SFT + fact QA + label-preserving PAIR-SHUFFLING control (same negatives as the matched arm, re-assigned) (task F). No deliberately false labels in any arm.
+streams:
+  report: {source: full}
+  fact_qa: {per_report: 1.0, max_per_study: 2}
+  rank_cf: {per_report: 0.25, match: shuffled, margin: 1.0}
+  weights: {report_sft: 1.0, fact_prediction: 1.0, rank_cf: 1.0}
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
-"""Train independent visual probes (spec §12.1) on CACHED features.
+"""Train probes on CACHED features and report them with their controls (task C).
 
-Two-stage on purpose: `run_motivation.py m3-features` extracts frozen features
-once (GPU); this script trains Linear/MLP probes on them (CPU-able), evaluates
-on val and test, and emits PATIENT-GROUPED out-of-fold train predictions +
-probe_<cond>_<layer>_<kind>.json.
+Two-stage on purpose: `run_motivation.py m3-layers` (or the older
+`m3-features`) extracts frozen features once (GPU); this script fits probes on
+them (CPU-able) and writes probe_<cond>_<feature>_<kind>.json.
 
-Reported per split: accuracy, balanced accuracy, per-class recall, the
-majority-class rate and ROC-AUC. Accuracy alone was the only number v1
-reported; for conditions where ~90% of studies share one label a probe that
-always answers the majority class scores ~0.9 (review MJ-06).
+Cache formats
+  layers-v1  keys "{feature}|{split}" with y|<cond>|<split>, study_ids|<split>,
+             patient_ids|<split>; question-specific features carry their own
+             row ids ids|<feature>|<split>
+  legacy     keys "<layer>_<split>" with y_<cond>_<split> (m3-features)
+
+Protocol (models.probing): labels only from supervision-eligible cells (1 =
+positive, 0 = EXPLICIT negative); fit on train; regularisation C chosen on val
+only; test scored once; linear probe = primary instrument. Reported per split:
+AUROC, AUPRC, balanced accuracy, macro-F1, calibration (ECE, Brier), valid
+counts — a metric without class support is `null` and listed under
+`undefined`. Controls: majority-class, class-prior, shuffled-label probe,
+patient-grouped out-of-fold, and (when the cache holds them) the model's direct
+fact answer and report-derived statements.
+
+A probe measures linear decodability of a report-derived label in a frozen
+representation. It is not image truth, and smoke-scale numbers are not evidence
+for or against any hypothesis.
 """
 import argparse
 import json
@@ -21,8 +34,8 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from factroute.utils.config import load_config, resolve_paths, output_root  # noqa: E402
 from factroute.utils.provenance import run_identity, write_json  # noqa: E402
-from factroute.models.visual_probe import (LinearProbe, MLPProbe,  # noqa: E402
-                                           out_of_fold_predictions, probe_metrics)
+from factroute.models import probing  # noqa: E402
+from factroute.models.visual_probe import MLPProbe  # noqa: E402
 
 
 def load_features(npz_path):
@@ -30,67 +43,130 @@ def load_features(npz_path):
     return {k: z[k] for k in z.files}
 
 
+def _rows(data, feature, condition, split):
+    """(X, y, groups, study_ids) of one feature x observation x split."""
+    layered = f"study_ids|{split}" in data
+    if layered:
+        ids = data[f"study_ids|{split}"]
+        y = data[f"y|{condition}|{split}"]
+        groups = data[f"patient_ids|{split}"]
+        x = data[f"{feature}|{split}"]
+        row_ids = data.get(f"ids|{feature}|{split}")
+    else:
+        ids = data[f"study_ids_{split}"]
+        y = data[f"y_{condition}_{split}"]
+        groups = data[f"patient_ids_{split}"]
+        x = data[f"{feature}_{split}"]
+        row_ids = None
+    if row_ids is not None:                        # question-specific subset of rows
+        pos = {s: i for i, s in enumerate(ids.tolist())}
+        idx = np.array([pos[s] for s in row_ids.tolist()])
+        return x, y[idx], groups[idx], row_ids
+    return x, y, groups, ids
+
+
+def _comparisons(data, condition, split, y, ids):
+    """Direct fact answer and report-derived statement, when cached."""
+    out = {}
+    layered = f"study_ids|{split}" in data
+    qa = data.get(f"factqa|{condition}|{split}")
+    if qa is not None:
+        qa_ids = data.get(f"ids|factqa|{condition}|{split}")
+        if qa_ids is None or (ids is not None and qa_ids.tolist() == ids.tolist()):
+            out["direct_fact_qa"] = probing.factqa_metrics(qa, y)
+    key = (f"report_fact_{condition}|{split}" if layered
+           else f"report_fact_{condition}_{split}")
+    if key in data:
+        codes = data[key]
+        if ids is None or len(codes) == len(y):
+            out["report_derived_statement"] = probing.report_fact_metrics(codes, y)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", default=None,
-                    help="npz from run_motivation.py m3-features (default: "
-                         "<outputs_root>/probes/features_<dataset>.npz)")
+                    help="npz from run_motivation.py m3-layers / m3-features (default: the "
+                         "legacy <outputs_root>/probes/features_<dataset>.npz)")
     ap.add_argument("--dataset", default="mimic_cxr")
     ap.add_argument("--condition", default="pleural_effusion")
     ap.add_argument("--probe", choices=["linear", "mlp"], default="linear")
-    ap.add_argument("--layer", default="projected", choices=["vision", "projected"])
+    ap.add_argument("--layer", default=None, choices=["vision", "projected"],
+                    help="legacy alias for --feature vision | projected")
+    ap.add_argument("--feature", default=None,
+                    help="feature key, e.g. 'projected', 'lm_imageTokens@0.5', "
+                         "'lm_questionTokens@1.0|pleural_effusion'")
+    ap.add_argument("--tune-threshold", action="store_true",
+                    help="choose the decision threshold on the validation split (default 0.5)")
+    ap.add_argument("--permutations", type=int, default=5)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
+    feature = args.feature or args.layer
+    if not feature:
+        raise SystemExit("pass --feature <key> (or the legacy --layer vision|projected)")
     cfg = resolve_paths(load_config("configs/base.yaml"))
-    features = args.features or os.path.join(output_root(cfg), "probes",
-                                             f"features_{args.dataset}.npz")
+    path = args.features or os.path.join(output_root(cfg), "probes", f"features_{args.dataset}.npz")
+    if not os.path.exists(path):
+        raise SystemExit(f"{path} not found: run scripts/run_motivation.py m3-layers")
     out_dir = args.out or os.path.join(output_root(cfg), "probes")
-    if not os.path.exists(features):
-        raise SystemExit(f"{features} not found: run scripts/run_motivation.py m3-features")
     os.makedirs(out_dir, exist_ok=True)
+    data = load_features(path)
+    if f"{feature}|train" not in data and f"{feature}_train" not in data:
+        raise SystemExit(f"feature {feature!r} is not in the cache {os.path.basename(path)}")
 
-    data = load_features(features)
-    key = args.layer
-    groups = {s: data.get(f"patient_ids_{s}") for s in ("train", "val", "test")}
-    if groups["train"] is None:
-        raise SystemExit("the feature cache has no patient_ids_*: re-extract it with "
-                         "run_motivation.py m3-features (patient-grouped OOF is required)")
-    keep = lambda y: (y == 1) | (y == 0)                      # noqa: E731  drop uncertain/blank
-    y_tr = data[f"y_{args.condition}_train"]
-    m = keep(y_tr)
-    if m.sum() == 0 or len(set(y_tr[m].tolist())) < 2:
-        print(f"[probe] {args.condition}: no trainable supervision; SKIP")
-        return 0
-    make = (lambda: LinearProbe()) if args.probe == "linear" else \
-        (lambda: MLPProbe(data[f"{key}_train"].shape[1], 2))
-    X_tr = data[f"{key}_train"][m]
-    probe = make().fit(X_tr, y_tr[m])
-    res = {"condition": args.condition, "layer": key, "probe": args.probe,
-           "n_train": int(m.sum()),
-           "n_train_dropped_uncertain_or_blank": int((~m).sum()),
-           "n_train_patients": int(len(np.unique(groups["train"][m]))),
+    parts = {s: _rows(data, feature, args.condition, s) for s in ("train", "val", "test")}
+    X_tr, y_tr, g_tr, _ = parts["train"]
+    res = {"condition": args.condition, "feature": feature, "probe_kind": args.probe,
+           "features_file": os.path.basename(path),
+           "cache_key": (json.loads(str(data["meta"])).get("cache_key") if "meta" in data else None),
            **run_identity("configs/base.yaml", cfg, cfg["repo_root"]),
-           "features_file": os.path.basename(features)}
-    for split in ("val", "test"):
-        y = data[f"y_{args.condition}_{split}"]
-        k = keep(y)
-        X = data[f"{key}_{split}"][k]
-        res[split] = probe_metrics(y[k], probe.predict(X),
-                                   y_score=probe.predict_proba(X) if args.probe == "linear" else None)
-    oof = out_of_fold_predictions(X_tr, y_tr[m], make, groups=groups["train"][m])
-    if oof is None:
-        res["oof_train"] = None
+           "primary_instrument": args.probe == "linear",
+           "note": "linear decodability of a report-derived label in a frozen representation; "
+                   "not image truth; smoke scale is not evidence"}
+    if args.probe == "linear":
+        report = probing.probe_report(X_tr, y_tr, parts["val"][0], parts["val"][1],
+                                      parts["test"][0], parts["test"][1], groups_tr=g_tr,
+                                      tune_threshold=args.tune_threshold,
+                                      n_permutations=args.permutations)
     else:
-        oof_pred, grouped = oof
-        res["oof_train"] = {**probe_metrics(y_tr[m], oof_pred), "patient_grouped": grouped}
-        # row-wise OOF for comparison: shows how much same-patient leakage inflated v1-style folds
-        row = out_of_fold_predictions(X_tr, y_tr[m], make, groups=None)
-        if row is not None:
-            res["oof_train_rowwise_for_comparison"] = probe_metrics(y_tr[m], row[0])
-    path = os.path.join(out_dir, f"probe_{args.condition}_{key}_{args.probe}.json")
-    write_json(path, res)
-    print(json.dumps(res, indent=1))
+        report = _mlp_report(parts, data, args)
+    for split in ("val", "test"):
+        report.setdefault(split, {})
+        report[split]["comparisons"] = _comparisons(data, args.condition, split,
+                                                     parts[split][1], parts[split][3])
+    res["report"] = report
+    slug = feature.replace("|", "-").replace("@", "-")
+    name = (f"probe_{args.condition}_{args.layer}_{args.probe}.json" if args.layer
+            else f"probe_{args.condition}_{slug}_{args.probe}.json")
+    out = os.path.join(out_dir, name)
+    write_json(out, res)
+    print(json.dumps(res, indent=1, default=str))
     return 0
+
+
+def _mlp_report(parts, data, args):
+    """Sensitivity analysis only: the non-linear probe is never the primary result."""
+    from factroute.models.visual_probe import out_of_fold_predictions, probe_metrics
+    X_tr, y_tr, g_tr, _ = parts["train"]
+    keep = probing.eligible_rows(y_tr)
+    X_tr, y_tr, g_tr = X_tr[keep], y_tr[keep].astype(int), g_tr[keep]
+    out = {"status": "NOT_TRAINABLE: the training rows hold one class"}
+    if len(np.unique(y_tr)) < 2:
+        return out
+    probe = MLPProbe(X_tr.shape[1], 2).fit(X_tr, y_tr)
+    out = {"status": "OK", "probe": {"kind": "2-layer MLP (256 hidden)", "non_primary": True},
+           "n_eligible": {}}
+    for split in ("val", "test"):
+        X, y, _, _ = parts[split]
+        k = probing.eligible_rows(y)
+        X, y = X[k], y[k].astype(int)
+        out["n_eligible"][split] = int(k.sum())
+        pred = probe.predict(X)
+        out[split] = {"probe": probe_metrics(y, pred), **probing.baselines(y_tr, y)}
+    oof = out_of_fold_predictions(X_tr, y_tr, lambda: MLPProbe(X_tr.shape[1], 2), groups=g_tr)
+    out["train_out_of_fold"] = ({"available": True, **probe_metrics(y_tr, oof[0])} if oof
+                                else {"available": False})
+    return out
 
 
 if __name__ == "__main__":

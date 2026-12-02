@@ -28,8 +28,9 @@ import os
 import torch
 
 from ..utils.logging import get_logger, JsonlLogger
+from ..losses.report_loss import weighted_report_loss
 from .callbacks import CSVLogger, GradNormTracker, MemoryRecorder, now
-from .checkpoint import save_checkpoint, load_checkpoint
+from .checkpoint import save_checkpoint, load_checkpoint, save_snapshot
 
 CSV_FIELDS = ["time", "epoch", "step", "loss", "lr", "grad_norm", "peak_gpu_mb"]
 
@@ -71,7 +72,7 @@ def build_scheduler(optimizer, warmup_ratio, total_steps):
 class Trainer:
     def __init__(self, backbone, collator, train_dataset, out_dir,
                  training_cfg, seed=2026, val_dataset=None, resume_dir=None,
-                 loss_fn=None):
+                 loss_fn=None, stream_objectives=None, stream_weights=None):
         self.backbone = backbone
         self.collator = collator
         self.train_dataset = train_dataset
@@ -79,6 +80,10 @@ class Trainer:
         self.out_dir = out_dir
         self.cfg = training_cfg
         self.loss_fn = loss_fn            # default: HF loss on forward_report outputs
+        # Mixed-stream training (task F): batches carrying `kind` go through their
+        # own objective; `stream_weights` scales a stream's loss (report: 1.0).
+        self.stream_objectives = dict(stream_objectives or {})
+        self.stream_weights = {k: float(v) for k, v in (stream_weights or {}).items()}
         self.seed = seed
         os.makedirs(out_dir, exist_ok=True)
         self.logger = get_logger("factroute.train", os.path.join(out_dir, "train.log"))
@@ -97,6 +102,9 @@ class Trainer:
                                          total_steps=total)
         self.max_grad_norm = training_cfg.get("max_grad_norm", 1.0)
         self.save_every = int(training_cfg.get("save_every_steps", 50))
+        # optional adapter-only snapshots for evaluation along training (M0
+        # training dynamics); 0 = off. Never used for resume.
+        self.snapshot_every = int(training_cfg.get("snapshot_every_steps", 0))
         self.num_workers = int(training_cfg.get("num_workers", 2))
         self.csv = CSVLogger(os.path.join(out_dir, "training_log.csv"), CSV_FIELDS,
                              append=bool(resume_dir))
@@ -144,18 +152,34 @@ class Trainer:
             generator=torch.Generator().manual_seed(self.seed * 1_000_003 + int(epoch)))
 
     # --------------------------------------------------------------- steps
+    @staticmethod
+    def stream_of(batch):
+        """Stream name of a batch: its `kind` (ranking) or its task (token CE)."""
+        return batch.get("kind") or batch.get("tasks", ["report_sft"])[0]
+
     def _forward_loss(self, batch):
-        out = self.backbone.forward_report(batch)
-        if self.loss_fn is None:
-            loss = out.loss
-            if loss is None:
-                raise ValueError("model returned no loss; supply loss_fn")
+        kind = batch.get("kind")
+        if kind is not None:                       # a stream with its own objective
+            if kind not in self.stream_objectives:
+                raise ValueError(f"no objective registered for stream {kind!r}")
+            loss, n = self.stream_objectives[kind](batch)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"non-finite {kind} loss {float(loss)} at micro-batch "
+                                         f"{self.global_micro}")
         else:
-            loss = self.loss_fn(out.logits, batch["labels"])
-        if not torch.isfinite(loss):
-            raise FloatingPointError(f"non-finite loss {float(loss)} at micro-batch "
-                                     f"{self.global_micro}")
-        return loss
+            out = self.backbone.forward_report(batch)
+            if self.loss_fn is None and "loss_weights" in batch:     # M2 arm E (task E)
+                loss = weighted_report_loss(out.logits, batch["labels"], batch["loss_weights"])
+            elif self.loss_fn is None:
+                loss = out.loss
+                if loss is None:
+                    raise ValueError("model returned no loss; supply loss_fn")
+            else:
+                loss = self.loss_fn(out.logits, batch["labels"])
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"non-finite loss {float(loss)} at micro-batch "
+                                         f"{self.global_micro}")
+        return self.stream_weights.get(self.stream_of(batch), 1.0) * loss
 
     def _optimizer_step(self):
         params = self.backbone.trainable_parameters()
@@ -178,6 +202,7 @@ class Trainer:
     def fit(self):
         self.backbone.model.train()
         running, in_window = 0.0, self.global_micro % self.accum
+        window = {}                       # stream -> [sum of weighted losses, micro-batches]
         for epoch in range(self.epoch, int(self.cfg["epochs"])):
             skip = self.batch_in_epoch if epoch == self.epoch else 0
             self.epoch, self.batch_in_epoch = epoch, skip
@@ -187,6 +212,9 @@ class Trainer:
                 loss = self._forward_loss(batch)
                 (loss / self.accum).backward()
                 running += float(loss.detach())
+                acc = window.setdefault(self.stream_of(batch), [0.0, 0])
+                acc[0] += float(loss.detach())
+                acc[1] += 1
                 in_window += 1
                 self.global_micro += 1
                 self.batch_in_epoch += 1
@@ -196,14 +224,18 @@ class Trainer:
                 grad_norm = self._optimizer_step()
                 lr = self.scheduler.get_last_lr()[0]
                 mean_loss = round(running / self.accum, 5)
+                by_stream = {k: round(s / n, 5) for k, (s, n) in sorted(window.items())}
+                window = {}
                 self.csv.log(time=now(), epoch=epoch, step=self.global_step,
                              loss=mean_loss, lr=lr, grad_norm=round(grad_norm, 5),
                              peak_gpu_mb=self.mem.peak)
                 self.jlog.log("train_step", epoch=epoch, step=self.global_step, loss=mean_loss,
-                              lr=lr, grad_norms=self.gradnorm.last)
+                              lr=lr, grad_norms=self.gradnorm.last, loss_by_stream=by_stream)
                 running, in_window = 0.0, 0.0
                 if self.save_every and self.global_step % self.save_every == 0:
                     self._save("latest", epoch)
+                if self.snapshot_every and self.global_step % self.snapshot_every == 0:
+                    save_snapshot(self.out_dir, self.backbone, self.global_step)
             # a partial window at an epoch boundary keeps accumulating into the next epoch
         self._save("final", self.epoch, pending_micro=in_window)
         self.csv.close()

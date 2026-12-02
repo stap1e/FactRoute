@@ -12,10 +12,11 @@ test split unless the caller passes `allow_test_diagnostic=True` explicitly
 (v1 only returned a warning dict that callers could ignore — review MJ-16).
 """
 from .. import constants as C
+from ..data import label_semantics as LS
 from ..data.claim_text import SUBJECTS
 
-_POLARITY_WORD = {"positive": C.POLARITY_PRESENT, "negative": C.POLARITY_ABSENT,
-                  "uncertain": C.POLARITY_UNCERTAIN}
+_POLARITY_WORD = {LS.POSITIVE: C.POLARITY_PRESENT, LS.NEGATIVE: C.POLARITY_ABSENT,
+                  LS.UNCERTAIN: C.POLARITY_UNCERTAIN}
 
 
 def fact_prompt(facts, source="oracle"):
@@ -26,13 +27,15 @@ def fact_prompt(facts, source="oracle"):
 
 
 def oracle_facts(entry):
-    """(condition, polarity) from the stored labels; -1.0 stays UNCERTAIN."""
-    out = []
-    for cond, v in entry.labels.items():
-        state = C.label_state(v)
-        if state is not None and cond in SUBJECTS and cond != "no_finding":
-            out.append((cond, _POLARITY_WORD[state]))
-    return out
+    """(condition, polarity) from the study's label sources, in FactRecord terms.
+
+    Only cells with a STATED clinical polarity enter (positive, EXPLICIT negative,
+    uncertain); unlabelled and unresolved cells are left out — the oracle never
+    asserts "absent" for a finding the reference does not mention (v1 did, for
+    every stored 0.0).
+    """
+    return [(l.entity, _POLARITY_WORD[l.polarity]) for l in LS.labelled_cells(entry)
+            if l.polarity != LS.UNKNOWN and l.entity in SUBJECTS and l.entity != "no_finding"]
 
 
 def make_conditioning_variants(entry, predicted_facts=None):

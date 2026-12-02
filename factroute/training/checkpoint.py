@@ -29,6 +29,26 @@ def ckpt_dir(out_dir, tag="latest"):
     return os.path.join(out_dir, f"ckpt_{tag}")
 
 
+def save_snapshot(out_dir, backbone, step):
+    """Adapter-only snapshot for evaluation along training: `ckpt_step<N>/`.
+
+    NOT resumable (no optimizer / scheduler / RNG / data position): resume from
+    ckpt_latest / ckpt_final. Re-saving an existing step is a no-op, so a resumed
+    run cannot overwrite an earlier snapshot of the same step. Disk cost is the
+    adapter only (no optimizer state).
+    """
+    import json
+    import time
+    d = ckpt_dir(out_dir, f"step{int(step)}")
+    if os.path.isdir(d):
+        return d
+    backbone.save_adapter(d)
+    with open(os.path.join(d, "snapshot.json"), "w") as f:
+        json.dump({"step": int(step), "resumable": False,
+                   "created": time.strftime("%F %T")}, f, indent=1)
+    return d
+
+
 def save_checkpoint(out_dir, backbone, optimizer, scheduler, step, tag="latest",
                     heads=None, position=None):
     """`heads`: optional mapping name -> nn.Module (saved to heads.pt).

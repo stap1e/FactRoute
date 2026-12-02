@@ -1,0 +1,9 @@
+method: efb_fact_qa
+# evidence-filtering (M2 arm B) + fact QA (task F arm 7)
+streams:
+  report: {source: B}
+  fact_qa: {per_report: 1.0, max_per_study: 2}
+  weights: {report_sft: 1.0, fact_prediction: 1.0}
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

@@ -2,7 +2,7 @@
 
 > 审查对象：`FactRoute` 仓库，提交 `934ee04`（审查开始时工作区干净）。
 > 审查者立场：独立审查员，不假定既有实现正确；**每一条结论都对应一次真实执行或一处可定位的源码**。
-> 证据目录：`/data/lhy_data/FactRoute/review/`（`before/` 为修复前复现脚本与日志，`after/` 为修复后复验）。
+> 证据目录：`<data_root>/FactRoute/review/`（`before/` 为修复前复现脚本与日志，`after/` 为修复后复验）。
 > 环境：conda `rg`（python 3.10.20，torch 2.11.0+cu126，transformers 5.8.0，peft 0.19.1），GPU 为空闲卡 3（未触碰其他项目占用的 1/4/5/6）。
 > 审查中没有启动任何完整训练；全部运行都是单元测试、前向/反向检查和小规模正确性运行。
 
@@ -167,7 +167,7 @@
 10. `build_result_tables.py` 写出三份内容完全相同的 CSV。
 11. `manifests.py`：`write_manifests` 的文件句柄未关闭；`0.0` 在本数据源里把 negative 与 blank 合并，无法区分。
 12. `m3_features`：图片缺失时 `study_ids` 与特征错位；`--layer multimodal` 选项没有任何数据支持；该处 processor 调用没有传 `add_special_tokens=False`（只用了 `pixel_values`，无功能影响，但违反了 AGENTS.md 的不变量）；IU 每研究 2 张图，`len(image_paths) == 1` 过滤后为空。
-13. 文档与事实不符的小项：`architecture.md` / `data_protocol.md` 称"每研究恰好 1 张图"（仅对 MIMIC 成立，IU 为 2 张）；`README.md` / `architecture.md` 硬编码 `/home/hongyu/FactRoute`；`test_verification_instances_restricted_to_split` 实际测的是 `fact_prediction`。
+13. 文档与事实不符的小项：`architecture.md` / `data_protocol.md` 称"每研究恰好 1 张图"（仅对 MIMIC 成立，IU 为 2 张）；`README.md` / `architecture.md` 硬编码 `<repo>`；`test_verification_instances_restricted_to_split` 实际测的是 `fact_prediction`。
 14. 死代码 / 空壳：`schemas._req`、`polarity_flip` 里的 `new`、`sample_negatives` 的 `random_rng`、`learning_state` 的 `import math; _ = math`、`clinical_metrics.label` 里等值的两行拷贝、`image_intervention` 里未使用的 `rng`。
 15. `_gpu_pin.py` 只识别 `-g`，`--gpu 3` 不会生效且无提示；`run_meta.json` 没有记录 git commit、配置哈希和依赖版本；`load_rng_states` 用 `except Exception: pass` 吞掉 CUDA RNG 恢复失败；`get_logger` 复用 handler，同进程第二次训练会写进第一次的日志文件；`CSVLogger` 以 `"w"` 打开，resume 会截断已有日志。
 16. HF processor 默认 `do_pan_and_scan=False`：非正方形的胸片被直接压成 896×896。各臂一致，不影响公平性，但与 Google 官方推理的做法可能不同。
@@ -243,13 +243,13 @@
 6. **训练目标是否做空白归一化**（去掉报告中的硬换行）。
 7. **M1 规则的效度**：`extraction_confidence=0.6` 只是声明。在报告任何 M1 数字之前，需要人工抽查一个子样本来估计规则的准确率。
 8. **`docs/figures/` 里已提交的两张 smoke 图**（n=20 / n=60，图上无标注）是否移除。
-9. **`/home/hongyu/FactRoute/outputs/` 下修复前的旧产物**（344 MB，含 B1 overfit checkpoint）：我没有删除或移动。它们来自带缺陷的代码，不应再作为证据引用。
+9. **`<repo>/outputs/` 下修复前的旧产物**（344 MB，含 B1 overfit checkpoint）：我没有删除或移动。它们来自带缺陷的代码，不应再作为证据引用。
 
 ---
 
 ## 8. 修复与复验
 
-全部 Critical 与 Major 工程问题均已修复并验证；科学侧的设计决策（§7）保持开放，未擅自替用户决定。证据：`/data/lhy_data/FactRoute/review/after/`。
+全部 Critical 与 Major 工程问题均已修复并验证；科学侧的设计决策（§7）保持开放，未擅自替用户决定。证据：`<data_root>/FactRoute/review/after/`。
 
 ### 8.1 修复清单与验证方式
 
@@ -275,7 +275,7 @@
 | MJ-09 router 守卫 | `calibration_split` 必填且仅 train/val；`rates_from_matrix` 打通 matrix↔router；未知状态概率质量均匀路由（不再静默丢弃） | 测试 `test_router_refuses_*`、`test_router_composes_*` |
 | MJ-10 冻结/重载 | `frozen` 真冻结（0/883）；`adapter_path`+lora cfg → 适配器（含 modules_to_save）保持可训练并恢复梯度检查点 | 真实 4B A3 节；测试 `test_multitask_saves_heads_and_restores_them` |
 | MJ-11 LoRA 配置 | `rank/alpha/dropout` 与 peft 别名都接受；显式 `target_modules` 生效；Setting C 必须显式给 vision 目标；零匹配即报错 | 代码路径 + `apply_lora` 重写（GPU 套件覆盖 Setting A） |
-| MJ-12 输出位置 | `outputs_root=/data/lhy_data/FactRoute/outputs`、`figures_root`、`processed_root` 全部走 paths.yaml；所有脚本改用 `output_dir/figures_dir/processed_dir`；`check_env` 检查输出盘剩余空间并警告与仓库同盘 | `check_env.py` 输出 `outputs.root=/data/...`、free 6.3T、same-filesystem=False；集成测试产物全部落在 /data |
+| MJ-12 输出位置 | `outputs_root=<data_root>/FactRoute/outputs`、`figures_root`、`processed_root` 全部走 paths.yaml；所有脚本改用 `output_dir/figures_dir/processed_dir`；`check_env` 检查输出盘剩余空间并警告与仓库同盘 | `check_env.py` 输出 `outputs.root=/data/...`、free 6.3T、same-filesystem=False；集成测试产物全部落在 /data |
 | MJ-13 blank/no_finding | blank 不再被教成 UNCERTAIN（无标签→无实例）；`No acute abnormality` → no_finding **present** | 测试 `test_fact_prediction_targets_follow_label_states`、`test_no_finding_phrase_asserts_its_presence` |
 | MJ-14 文档失实 | 本文件 + data_protocol/architecture/implementation_audit/smoke_test_report/go_no_go_report/README 全部按修复后事实重写或加更正注记 | 见各文件 |
 | MJ-15 公平性 | `run_meta` 记录 optimizer_steps/train_instances/可训练参数/lora setting/base config sha；`build_result_tables` 输出 `budget_fairness.json`；`compare_budgets` 纯函数 | 测试 `test_compare_budgets_flags_every_kind_of_mismatch` |
@@ -286,7 +286,7 @@
 
 * **测试**：CPU 117 passed（基线 58，新增 59 个回归测试）；real_tokenizer 1 passed；gpu 1 passed。合计 **119 passed / 0 failed**。日志：`review/after/`（pytest_*.log）。
 * **模型 forward/backward（真实 4B，空闲卡 3）**：A1/A2/A3 全部通过（`checks_gpu.log`）——见上表 CR-01/CR-02/CR-07 各行数值。
-* **小规模集成**（`review/after/integration.log`，全部 exit 0，产物均在 `/data/lhy_data/FactRoute/outputs`）：prepare 两数据集（患者级 disjoint ✓，IU 2,955 个多图研究如实入库）、extract_facts（provenance sidecar 落盘）、M1、dataset audit、check_env（输出盘 6,389 GiB、与系统盘分离）、B0（n=2：**METEOR 0.1051 在含换行真实参考上可用**，`unavailable: []`；positive 口径指标齐备）、B1 overfit-16（48 步，loss 3.31→0.34，**grad_norm 每步非零**，0 截断）+ `--resume ckpt_final`（正确续到 step 48、零多余步、`resumed_from` 入档）、M3 特征（含 `patient_ids_*`）+ 探针（患者分组 OOF + balanced 指标 + 完整 provenance）。
+* **小规模集成**（`review/after/integration.log`，全部 exit 0，产物均在 `<data_root>/FactRoute/outputs`）：prepare 两数据集（患者级 disjoint ✓，IU 2,955 个多图研究如实入库）、extract_facts（provenance sidecar 落盘）、M1、dataset audit、check_env（输出盘 6,389 GiB、与系统盘分离）、B0（n=2：**METEOR 0.1051 在含换行真实参考上可用**，`unavailable: []`；positive 口径指标齐备）、B1 overfit-16（48 步，loss 3.31→0.34，**grad_norm 每步非零**，0 截断）+ `--resume ckpt_final`（正确续到 step 48、零多余步、`resumed_from` 入档）、M3 特征（含 `patient_ids_*`）+ 探针（患者分组 OOF + balanced 指标 + 完整 provenance）。
   * M1 数值变化：同一 20 研究样本上"需要当前影像以外证据"的提及比例由 v1 的 13.1% 变为 **19.1%**——解析器修复剔除了换行假阳性（其中很多恰在 prior/比较句里），两个数字都只是 smoke 规模，不是 H1 证据。
   * 探针诚实性：n=20 下新指标显示探针只预测多数类（balanced accuracy 0.5、阳性召回 0）——v1 同数据上报的 "test acc 0.86" 实为多数类基线（0.94）。M3 正式运行的样本量必须远大于此。
 * 未执行（维持授权边界）：全量训练、B2–B5 运行、M2/M4/M5 驱动、verify 头训练。
@@ -297,7 +297,7 @@
 2. `research_hypotheses.md` 的 H3 门控参数需按功效分析更新：`min n 20` 不足，2 臂比较检出 repair-rate 差 0.10 需 ~2,000 事实/格（4 臂更贵）；净修复比例口径需 ~8,000/格。M4 预算应据此申请。
 3. M1 规则效度：解析器对标注器 P=0.56/R=0.49（阳性提及）。报告 M1 数字时必须附带；全量 M1 前建议人工抽检 ~100 条提及。
 4. B0/B1 的 MIMIC 绝对水平受预训练暴露影响（模型卡：MIMIC-CXR 图文在训练数据中）；IU X-Ray 未列于公开训练数据，可作外部集，依据已写入 data_protocol。
-5. 旧 `/home/hongyu/FactRoute/outputs/` 下修复前产物（含 B1 overfit checkpoint）不应再作为证据引用；建议确认后删除。
+5. 旧 `<repo>/outputs/` 下修复前产物（含 B1 overfit checkpoint）不应再作为证据引用；建议确认后删除。
 
 ### 8.4 最终决策
 

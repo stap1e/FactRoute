@@ -59,6 +59,15 @@ CUDA_VISIBLE_DEVICES=<free> python scripts/run_motivation.py m3-features --limit
 
 ## Decision
 
+**2026-12-01（假设驱动任务后）：仍是 CONDITIONAL GO，仅限工程；科学证据仍为零。**
+标签语义已从官方 CheXpert 表修复（存储 0.0 不再读作阴性）；M0、逐层探针、
+生成式事实监督（B2/B4）、共享 backbone 对齐（B3）、固定权重多任务（B5）、
+M2 基础设施、匹配对排序、事实条件生成、形式化 H3 门控与功效分析均已实现并
+有单元测试。每个目标的真实模型隔离检查与有界冒烟见
+`docs/phase2_smoke_test_report.md`。未做：任何全量训练、任何科学结论、
+可训练路由（形式化 H3 门控从未在真实转移数据上评估）。解析器人工审核
+PENDING；在审核前依赖规则解析器的结论受限。
+
 **2026-11-25（独立审查后）：CONDITIONAL GO（工程，有明确限制）**
 * 可执行：M1 全量（附解析器效度声明）、M3 正确性/小规模运行、B1 report-SFT
   （含中断恢复）、B0/B6/B7 评测（B7 已有判决级评测入口）。

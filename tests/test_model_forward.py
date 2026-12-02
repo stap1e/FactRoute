@@ -60,3 +60,61 @@ def test_forward_and_lora_roundtrip(tmp_path):
     assert (tmp_path / "ad" / "base_model.txt").exists()
     norms = bb.gradient_norm_by_module()
     assert norms == {}        # no grads before backward (audit field sane)
+
+
+@pytest.mark.gpu
+def test_frozen_sequence_scoring_layer_features_and_text_only_generation():
+    """Real-4B checks of the M0 / M3 readouts: whole-candidate scoring, hidden
+    states with a verified question span, text-only generation, and the refusal
+    to extract probe features from a trainable backbone."""
+    import torch
+    from factroute.models.medgemma import MedGemmaBackbone
+    from factroute.models.layer_features import pool_hidden, question_mask
+    bb = MedGemmaBackbone(MODEL_DIR)
+    bb.load(weight_mode="frozen")
+    img = __import__("PIL.Image", fromlist=["Image"]).new("RGB", (224, 224))
+    q = "Look at the chest X-ray. Answer with exactly one word. Is there a pneumothorax? " \
+        "Answer YES, NO, or UNCERTAIN."
+    s = bb.score_candidates(q, images=[img])
+    assert len(s["log_prob"]) == 3 and abs(sum(s["probabilities"]) - 1.0) < 1e-6
+    assert all(n >= 1 for n in s["n_tokens"])
+    # a question is always scored in its own forward: identical under any call pattern
+    (s2,) = bb.score_questions([q], [img])
+    assert s2["log_prob"] == s["log_prob"]
+    # bf16 forwards are not batch-invariant (padding width changes the kernels):
+    # one row at a time differs by small numerical noise only — recorded, not hidden
+    (s3,) = bb.score_questions([q], [img], batch_size=1)
+    print("bf16 batch-composition noise (nats):", max(abs(a - b) for a, b in zip(s["log_prob"], s3["log_prob"])))
+    assert max(abs(a - b) for a, b in zip(s["log_prob"], s3["log_prob"])) < 0.5
+    hs = bb.extract_hidden_states([img], q)
+    assert hs["n_layers"] >= 4 and set(hs["layers"]) == {0.25, 0.5, 0.75, 1.0}
+    assert int(hs["image_mask"].sum()) > 0
+    start, end = hs["question_span"]
+    assert 0 < start < end <= hs["layers"][1.0].shape[0]
+    assert int(question_mask(hs).sum()) == end - start
+    v = pool_hidden(hs["layers"][0.5], question_mask(hs))
+    assert v.ndim == 1 and torch.from_numpy(v).isfinite().all()
+    text_only = bb.extract_hidden_states(None, q)                # no image at all
+    assert int(text_only["image_mask"].sum()) == 0 and text_only["question_span"] is not None
+    # text-only generation (B6 / M0 no-image) and image generation both return text
+    out = bb.generate_report({"images": [[]], "texts": ["Write a findings section."]},
+                             max_new_tokens=8)
+    assert len(out) == 1 and isinstance(out[0], str)
+    out = bb.generate_report({"images": [[img]], "texts": ["Write a findings section."]},
+                             max_new_tokens=8)
+    assert len(out) == 1 and isinstance(out[0], str)
+    # two image rows in ONE batch (the batch-size-4 path of scripts/evaluate.py):
+    # the nested image list must stay nested
+    out = bb.generate_report({"images": [[img], [img]],
+                              "texts": ["Write a findings section."] * 2}, max_new_tokens=8)
+    assert len(out) == 2 and all(isinstance(o, str) for o in out)
+    with pytest.raises(ValueError, match="must not mix"):
+        bb.generate_report({"images": [[img], []], "texts": ["a", "b"]}, max_new_tokens=4)
+    # probe features are refused from a model with a trainable parameter
+    p = next(bb.model.parameters())
+    p.requires_grad_(True)
+    try:
+        with pytest.raises(RuntimeError, match="not frozen"):
+            bb.extract_hidden_states([img], q)
+    finally:
+        p.requires_grad_(False)

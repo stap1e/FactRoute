@@ -5,7 +5,7 @@
 > 口径问题包括：标签 `-1.0` 被并入负例、解析器换行假阳性（PRESENT 提及 38%
 > 为假阳性）、METEOR 不可用的根因是未分词+换行、`grad_norms` 全为 `{}`。
 > 修复后的复验（119 测试 + 真实 4B forward/backward/resume + 同一套冒烟）见
-> `docs/independent_code_review.md` §8 与 `/data/lhy_data/FactRoute/review/after/`。
+> `docs/independent_code_review.md` §8 与 `<data_root>/FactRoute/review/after/`。
 > M1 的 13.1% 数字作废：同一 20 研究样本在修复后为 19.1%（仍为 smoke 规模）。
 
 All commands below were executed on the host (conda env `rg`) on 2026-11-24.

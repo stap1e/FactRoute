@@ -22,6 +22,7 @@ import os
 import time
 
 from .. import constants as C
+from . import label_semantics as LS
 from .schemas import FactRecord, fact_source_distribution
 from .report_parser import parse_report
 from . import evidence_annotation as EA
@@ -35,29 +36,28 @@ def _config_hash(obj):
 
 
 def stored_label_fact(entry, cond):
-    """(polarity, mention_status) for one stored label cell.
+    """(polarity, mention_status) for one label cell, in the FactRecord vocabulary.
 
-    1.0 -> present, 0.0 -> absent, -1.0 -> UNCERTAIN (a hedged mention the
-    labeler saw; v1 folded it into absent — review CR-03), None -> unmentioned.
-    0.0 means negative-or-unmentioned in this source (blank is folded into 0.0).
+    Resolved by data.label_semantics: a stored 0.0 is a clinical negative only
+    when an explicit-negative source says so (official CheXpert 0.0 = a negated
+    mention). A cell the explicit source left blank is (unknown, unknown) — the
+    labeler misses negations, so blank is NOT "unmentioned"; a merged zero
+    without such a source is (unknown, unknown) too. v1 returned (absent,
+    mentioned) for every stored 0.0. The reason is in FactRecord.supervision.
     """
-    state = C.label_state(entry.labels.get(cond))
-    return {
-        "positive": (C.POLARITY_PRESENT, C.MENTION_MENTIONED),
-        "negative": (C.POLARITY_ABSENT, C.MENTION_MENTIONED),
-        "uncertain": (C.POLARITY_UNCERTAIN, C.MENTION_MENTIONED),
-        None: (C.POLARITY_UNCERTAIN, C.MENTION_UNMENTIONED),
-    }[state]
+    return LS.resolve_label(entry, cond).record_states
 
 
 class ConditionFactExtractor:
-    """Categorical facts from stored labels (see stored_label_fact).
+    """Categorical facts from the label sources (see stored_label_fact).
 
     required_evidence is the per-condition default (current_image): these are
-    image-side judgements as recorded by the labeler from the report text.
+    image-side judgements as recorded by the labeler from the report text. Each
+    fact carries its label provenance (`label_source`, stored/explicit value) and
+    its supervision eligibility.
     """
     extractor_name = "chexpert_labels_stored"
-    version = "chen_annotation_v2"
+    version = "chen_annotation_v3_explicit"
 
     def __init__(self, source_path):
         self.source_path = source_path
@@ -69,21 +69,28 @@ class ConditionFactExtractor:
             "checkpoint": None,
             "configuration_hash": digest,
             "source_file": os.path.basename(source_path),
-            "label_semantics": {"1.0": "present", "0.0": "absent-or-unmentioned",
-                                "-1.0": "uncertain", "null": "unmentioned"},
+            "label_semantics": {"1.0": "present", "0.0": "negative-or-unlabelled (resolved "
+                                "by the explicit source when available)",
+                                "-1.0": "uncertain", "null": "no label"},
         }
 
     def extract(self, entry):
         facts = []
         ts = {"extraction_timestamp": time.strftime("%F %T")}
         for cond in C.CONDITIONS:
-            polarity, mention = stored_label_fact(entry, cond)
+            lab = LS.resolve_label(entry, cond)
+            polarity, mention = lab.record_states
             f = FactRecord(
                 fact_id=f"{entry.study_id}:{cond}:label",
                 study_id=entry.study_id, entity=cond,
                 polarity=polarity, mention_status=mention,
                 required_evidence=EA.CONDITION_EVIDENCE[cond],
-                annotation_provenance={**self.provenance, **ts},
+                label_source=lab.label_source, label_available=lab.label_available,
+                supervision=LS.supervision_eligibility(lab),
+                annotation_provenance={**self.provenance, **ts,
+                                       "stored_value": lab.stored_value,
+                                       "explicit_value": (lab.explicit_value if lab.has_explicit
+                                                          else "unavailable")},
             )
             facts.append(EA.annotate_fact(f))
         return facts
@@ -119,10 +126,17 @@ class ReportMentionExtractor:
                 mention_status=m["mention_status"],
                 source_sentence=m["sentence"], source_span=m["span"],
                 extraction_confidence=0.6,          # honest: rules are coarse
+                label_source="rule_report_parser",
+                label_available=m["polarity"] in (C.POLARITY_PRESENT, C.POLARITY_ABSENT),
                 annotation_provenance={**self.provenance, **ts},
             )
             EA.set_required_evidence(f, m["sentence"])
             facts.append(EA.annotate_fact(f))
+        # Rule-parsed facts are candidates until the parser passes a human audit:
+        # none of them backs a supervised target (data.label_semantics).
+        elig = LS.rule_mention_eligibility(facts)
+        for f in facts:
+            f.supervision = elig[f.fact_id]
         return facts
 
 

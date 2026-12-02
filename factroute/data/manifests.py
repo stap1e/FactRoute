@@ -2,8 +2,14 @@
 
 write_manifests():  data/processed/<dataset>/{train,val,test}.jsonl
                     + split_audit.json + dataset_statistics.json
-The source annotation already carries the official split; we never re-split.
+The source annotation already carries the split; we never re-split.
 audit_splits() asserts patient-level disjointness and flags multi-view studies.
+
+Label sources (task A): `labels` keeps the source values (0.0 = negated OR not
+mentioned). Where an explicit-negative source is available (MIMIC-CXR official
+CheXpert table, see data.label_sources) the loader also fills
+`explicit_labels`, and data.label_semantics.resolve_label turns both into a
+clinical polarity. A stored 0.0 alone is never a clinical negative.
 """
 import hashlib
 import json
@@ -11,6 +17,7 @@ import os
 from collections import Counter, defaultdict
 
 from .. import constants as C
+from . import label_semantics as LS
 from .schemas import ManifestEntry
 
 LABEL_KEY_MAP = {
@@ -43,11 +50,18 @@ def normalize_label(v):
     return float(v)
 
 
-def load_chen_annotation(annotation_path, image_root, dataset_name):
+def load_chen_annotation(annotation_path, image_root, dataset_name, explicit_labels=None,
+                         label_source=None):
     """Chen-format annotation.json -> list[ManifestEntry].
 
-    Labels are stored as {1.0, 0.0, -1.0, None}; see factroute.constants for the
-    verified semantics (the source has no NaN cells).
+    Labels are stored as {1.0, 0.0, -1.0, None}; 0.0 is negated-or-unlabelled
+    (see factroute.constants).
+
+    explicit_labels: {(subject_id, study_id): {cond: 1.0 | 0.0 | -1.0 | None}} from an
+        explicit-negative-capable source (data.label_sources). A study without a
+        row there gets explicit_labels={} — its stored 0.0 stays unresolved.
+    label_source: provenance of that source, recorded per entry in
+        metadata["explicit_label_source"].
     """
     with open(annotation_path) as f:
         raw = json.load(f)
@@ -56,16 +70,21 @@ def load_chen_annotation(annotation_path, image_root, dataset_name):
         for r in rows:
             labels = {dst: normalize_label(r.get(src))
                       for src, dst in LABEL_KEY_MAP.items()}
+            patient = str(r.get("subject_id", r["id"].split("_")[0]))
+            src_study = r.get("study_id")
+            ex = explicit_labels.get((patient, str(src_study))) if explicit_labels else None
             entries.append(ManifestEntry(
                 dataset=dataset_name,
-                patient_id=str(r.get("subject_id", r["id"].split("_")[0])),
+                patient_id=patient,
                 study_id=str(r["id"]),
                 split=split,
                 image_paths=[os.path.join(image_root, p) for p in r["image_path"]],
                 views=[r.get("ViewPosition") or "UNKNOWN"] * len(r["image_path"]),
                 report={"findings": (r.get("report") or "").strip(), "impression": ""},
                 labels=labels,
-                metadata={"source": "chen_annotation", "source_study_id": r.get("study_id")},
+                explicit_labels=dict(ex) if ex is not None else {},
+                metadata={"source": "chen_annotation", "source_study_id": src_study,
+                          "explicit_label_source": label_source},
             ))
     return entries
 
@@ -127,7 +146,14 @@ def audit_splits(entries):
 
 
 def dataset_statistics(entries):
-    """Per-split counts, label distribution, report length, missing flags."""
+    """Per-split counts, label-provenance counts, report length, missing flags.
+
+    label_distribution counts every cell by the RULE that fixed its polarity
+    (data.label_semantics: explicit_positive, explicit_negative, uncertain_mention,
+    masked_no_explicit_polarity, masked_merged_zero, masked_no_label,
+    masked_source_conflict), so a cell without a stated polarity is never
+    reported as a negative.
+    """
     stats = {}
     for split in ("train", "val", "test"):
         items = [e for e in entries if e.split == split]
@@ -140,15 +166,15 @@ def dataset_statistics(entries):
             if not e.report["findings"]:
                 empty_findings += 1
             rep_len.append(len(e.report["findings"].split()))
-            for c, v in e.labels.items():
-                state = C.label_state(v) or "blank"
-                lab[f"{c}:{state}"] += 1
-                if v == C.LABEL_POSITIVE:
-                    pos[c] += 1
+            for l in LS.labelled_cells(e):
+                lab[f"{l.entity}:{l.reason}"] += 1
+                if l.polarity == LS.POSITIVE:
+                    pos[l.entity] += 1
             if not e.image_paths:
                 missing_images += 1
         stats[split] = {
             "n_studies": len(items),
+            "n_studies_with_explicit_source": sum(1 for e in items if e.explicit_labels),
             "empty_findings": empty_findings,
             "missing_images": missing_images,
             "mean_report_words": round(sum(rep_len) / max(len(rep_len), 1), 1),

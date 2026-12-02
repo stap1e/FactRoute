@@ -1,4 +1,16 @@
-"""Multitask trainer (B2-B5): report + fact + align + verify in one loop.
+"""Multitask loop with CLASSIFICATION heads on pooled projected features.
+
+Roles after task D (what this class is and is not):
+  * B2 "report + fact" is the GENERATIVE fact-QA stream (data.fact_qa +
+    scripts/train.py), not this trainer's classification head;
+  * the `fact` head here reads pooled projected features. Under LoRA setting A
+    no parameter upstream of it is trainable, so its loss cannot change the
+    report model and this trainer REFUSES that setting. The head remains a
+    trainable auxiliary OBJECTIVE under settings B/C (a mechanism ablation,
+    never a default) or a DIAGNOSTIC PROBE (models.probing); it must never be
+    reported as the B2 baseline;
+  * B3 / B4 / B5 have no run path through this trainer yet
+    (docs/supervision_baseline_implementation.md).
 
 Each micro-step draws one batch per ACTIVE task; task losses are computed by
 the corresponding loss module and combined by losses.multitask_loss (per-task

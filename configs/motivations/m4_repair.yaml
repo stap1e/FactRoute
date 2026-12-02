@@ -1,6 +1,8 @@
 motivation: m4_repair
-status: PLANNED (Phase 3) — Go/No-Go experiment for H3
-requirements:
-  - branches from one shared Report-SFT checkpoint
-  - equal optimizer updates / sample pools / trainable modules
-  - cluster bootstrap by study
+status: ANALYSIS INFRASTRUCTURE READY (task I), no arm trained — formal M4 is Phase 3 and needs approval
+analysis: factroute.analysis.repair_matrix_analysis   # paired patient-clustered bootstrap, Holm, permutation test, formal gate
+power_plan: <outputs_root>/metrics/m4_power_plan.json
+gate: repair_matrix_analysis.formal_gate   # stated facts/patients per cell + several seeds; no default sample size
+smoke_only_gate: routing.repair_matrix.matrix_has_stable_differences   # smoke_min_n must be passed explicitly
+arms: report SFT, fact QA, image-fact alignment, fact verification, matched-pair ranking (one shared starting checkpoint)
+protocol: docs/repair_matrix_and_power_analysis.md

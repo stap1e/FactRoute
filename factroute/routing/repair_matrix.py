@@ -77,17 +77,28 @@ def _gaps(values, eligible, min_n, n_states):
     return out
 
 
-def matrix_has_stable_differences(matrix=None, min_gap=0.05, min_n=20, transitions=None,
+def matrix_has_stable_differences(matrix=None, min_gap=0.05, transitions=None,
                                   n_boot=2000, seed=2026, alpha=0.05,
-                                  metric="net_repaired_fraction"):
-    """H3 gate: does some supervision type beat another by `min_gap` on some
-    state, with enough study-clustered evidence?
+                                  metric="net_repaired_fraction", *, smoke_min_n=None):
+    """H3 gate at SMOKE scale: does some supervision type beat another by `min_gap`
+    on some state, with study-clustered evidence?
+
+    NOT the scientific gate. `smoke_min_n` is a smoke threshold that must be
+    stated by the caller (there is deliberately no default: 20 observations is
+    not a scientific sample size); the formal gate is
+    analysis.repair_matrix_analysis.formal_gate, which also needs patients per
+    cell, several seeds and a stated power-based sample size.
 
     `transitions` are the raw records [{study_id, state, supervision,
     before_ok, after_ok}] measured on the CALIBRATION split; they are required
     for a pass. `matrix` (a repair_matrix() dict) is only used to report the
     point-estimate gaps when no transitions are given.
     """
+    if smoke_min_n is None:
+        raise ValueError("state smoke_min_n explicitly (a smoke threshold, never a scientific "
+                         "sample size); the formal gate is analysis.repair_matrix_analysis."
+                         "formal_gate")
+    min_n = int(smoke_min_n)
     if metric not in GATE_METRICS:
         raise ValueError(f"unknown gate metric {metric!r}; choose from {GATE_METRICS}")
     base = {"metric": metric, "min_gap": min_gap, "min_n": min_n, "cluster": "study"}

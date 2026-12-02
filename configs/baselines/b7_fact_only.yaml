@@ -1,5 +1,8 @@
 method: b7_fact_only
-task: fact_prediction           # generative YES/NO/UNCERTAIN SFT
+# B7 = fact QA only: the SAME class-balanced QA sample as B2 (per_report x
+# n_studies instances, capped per study) without the report instances.
+task: fact_prediction
+fact_qa: {per_report: 1.0, max_per_study: 2}
 inherit_base: configs/models/medgemma_1_5_4b.yaml
 dataset: mimic_cxr
 lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

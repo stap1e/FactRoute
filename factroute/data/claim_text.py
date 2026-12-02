@@ -34,6 +34,18 @@ def bare_subject(entity):
     return s
 
 
+def claim_prompt(body):
+    """Full user prompt for one claim body."""
+    return (body + ". Is this claim SUPPORTED, CONTRADICTED, or INSUFFICIENT "
+            "based on the image?")
+
+
+def historical_body(entity):
+    """A claim about CHANGE: it needs a prior image, which the input never
+    contains, so its truth cannot be decided from this image (B4)."""
+    return f"The {bare_subject(entity)} has improved compared with the prior examination"
+
+
 def render_claim(entity, polarity, laterality=None):
     """Full user prompt for one verification instance.
 
@@ -52,5 +64,4 @@ def render_claim(entity, polarity, laterality=None):
         body = f"The X-ray shows {SUBJECTS[entity]}{where}"
     else:
         body = f"There is no {bare_subject(entity)}{where}"
-    return (body + ". Is this claim SUPPORTED, CONTRADICTED, or INSUFFICIENT "
-            "based on the image?")
+    return claim_prompt(body)

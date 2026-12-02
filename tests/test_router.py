@@ -62,7 +62,7 @@ def test_repair_matrix_math():
 
 def test_gate_never_passes_on_point_estimates_alone():
     m = repair_matrix([{"state": "s", "supervision": "a", "before_ok": False, "after_ok": True}] * 400)
-    gate = matrix_has_stable_differences(m, min_gap=0.05, min_n=20)
+    gate = matrix_has_stable_differences(m, min_gap=0.05, smoke_min_n=20)
     assert gate["passes"] is False and "point estimates" in gate["reason"]
 
 
@@ -71,7 +71,7 @@ def test_gate_does_not_open_on_noise():
     import numpy as np
     arms = ["report", "fact", "align", "verify"]
     passes = sum(matrix_has_stable_differences(
-        transitions=_draw(20, arms, [0.3] * 4, seed=s), n_boot=300, seed=s)["passes"]
+        transitions=_draw(20, arms, [0.3] * 4, seed=s), n_boot=300, seed=s, smoke_min_n=20)["passes"]
         for s in range(25))
     assert passes == 0
 
@@ -80,7 +80,7 @@ def test_gate_opens_on_a_large_clustering_robust_effect():
     arms = ["report", "fact"]
     gate = matrix_has_stable_differences(
         transitions=_draw(3000, arms, [0.2, 0.6], seed=3), metric="repair_rate",
-        min_gap=0.05, min_n=20, n_boot=400, seed=1)
+        min_gap=0.05, smoke_min_n=20, n_boot=400, seed=1)
     assert gate["passes"] is True and gate["ci95_low"] >= 0.05
     assert gate["point_gaps"]["s0"] == pytest.approx(0.4, abs=0.05)
 
@@ -89,7 +89,9 @@ def test_gate_refuses_test_split_transitions():
     tr = _draw(50, ["a", "b"], [0.2, 0.2])
     tr[0]["split"] = "test"
     with pytest.raises(AssertionError, match="calibration split"):
-        matrix_has_stable_differences(transitions=tr)
+        matrix_has_stable_differences(transitions=tr, smoke_min_n=20)
+    with pytest.raises(ValueError, match="smoke_min_n"):          # no silent default of 20
+        matrix_has_stable_differences(transitions=_draw(50, ["a", "b"], [0.2, 0.2]))
 
 
 def test_router_refuses_unstated_or_test_calibration_split():

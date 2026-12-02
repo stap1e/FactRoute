@@ -1,6 +1,13 @@
 method: b5_multitask
-tasks: [report, fact, align, verify]   # Phase 3
+# B5 = FIXED-WEIGHT multitask: report + fact QA + verification + alignment in
+# one stream (no adaptive weighting, no routing). Each stream passed its own
+# isolated gradient check before being combined (scripts/check_objectives.py).
+streams:
+  report: {source: full}
+  fact_qa: {per_report: 1.0, max_per_study: 2}
+  verify: {per_report: 0.5, max_per_study: 2}
+  align: {per_report: 0.25, group_size: 4}
+  weights: {report_sft: 1.0, fact_prediction: 1.0, verification: 1.0, align: 1.0}
 inherit_base: configs/models/medgemma_1_5_4b.yaml
 dataset: mimic_cxr
 lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
-loss_weights: {report: 1.0, fact: 1.0, align: 1.0, verify: 1.0}

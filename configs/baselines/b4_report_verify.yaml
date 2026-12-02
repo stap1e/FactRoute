@@ -1,6 +1,9 @@
 method: b4_report_verify
-tasks: [report, verify]         # Phase 3 (verify head joins the training graph)
+# B4 = report SFT + GENERATIVE verification: SUPPORTED / CONTRADICTED / INSUFFICIENT
+# as language-model tokens. Targets only where the label sources justify them
+# (data.verification); balanced over (statement type, verdict) strata.
+tasks: [report, verify]
+verification: {per_report: 1.0, max_per_study: 2}
 inherit_base: configs/models/medgemma_1_5_4b.yaml
 dataset: mimic_cxr
 lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
-loss_weights: {report: 1.0, verify: 1.0}

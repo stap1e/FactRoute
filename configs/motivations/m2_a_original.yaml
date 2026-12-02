@@ -1,0 +1,8 @@
+method: m2_a_original
+# M2 arm A_original — all sentences kept, re-joined (reference for every removal arm) (task E). Rule-based, UNAUDITED instrument:
+# no scientific claim before the human audit of the removed sentences.
+task: report_sft
+report_source: {arm: A_original}
+inherit_base: configs/models/medgemma_1_5_4b.yaml
+dataset: mimic_cxr
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}

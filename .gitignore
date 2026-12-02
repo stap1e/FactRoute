@@ -12,3 +12,5 @@ experiments/**/runs/
 *.pth
 *.safetensors
 .env
+# machine-local paths (copied from configs/paths.example.yaml); never commit it
+configs/paths.yaml

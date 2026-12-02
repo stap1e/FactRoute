@@ -8,18 +8,47 @@
 Every instance keeps its study_id so cluster bootstrap and leakage checks can
 group by study. Instances never contain the target report as model input.
 
-Label semantics (factroute.constants): 1.0 -> YES, 0.0 -> NO, -1.0 -> UNCERTAIN,
-None -> no instance. An UNKNOWN label is never supervised as a verdict: v1 taught
-every blank cell as "UNCERTAIN" (review MJ-13).
+Label semantics (data.label_semantics, task A): a fact-QA target is built only
+from a cell that is ELIGIBLE for it — YES from a positive label, NO from an
+EXPLICIT negative, UNCERTAIN from a hedged mention. Unlabelled, merged-zero,
+unlabelled-source and conflicting cells yield no instance: v1 taught every
+stored 0.0 as "NO" (97% of those cells carry no labeler polarity at all).
 """
 from .. import constants as C
-from .claim_text import SUBJECTS, render_claim
+from . import label_semantics as LS
+from .claim_text import render_claim
 from .verification_candidates import build_verification_candidates
 
-CONDITION_QUERY = (
-    "Look at the chest X-ray. Answer with exactly one word. "
-    "Is there {subject}? Answer YES, NO, or UNCERTAIN."
-)
+# Standardized medical question per observation (task D). The SAME text is used
+# for training (B2 / B7), for the M0 fact scoring and for the probe prompts, so a
+# difference between two readouts is never a prompt difference. A question names
+# the three option words and nothing about the study: no label, no report text.
+FACT_QUESTIONS = {
+    "enlarged_cardiomediastinum": "is the cardiomediastinal silhouette enlarged",
+    "cardiomegaly": "is the heart enlarged",
+    "lung_opacity": "is a lung opacity visible",
+    "lung_lesion": "is a lung lesion such as a mass or nodule visible",
+    "edema": "is pulmonary edema visible",
+    "consolidation": "is a consolidation visible",
+    "pneumonia": "is pneumonia visible",
+    "atelectasis": "is atelectasis visible",
+    "pneumothorax": "is a pneumothorax visible",
+    "pleural_effusion": "is a pleural effusion visible",
+    "pleural_other": "is another pleural abnormality such as pleural thickening, "
+                     "calcification or plaque visible",
+    "fracture": "is a fracture visible",
+    "support_devices": "is a support device such as a tube, line or catheter visible",
+    "no_finding": "is the chest X-ray free of acute abnormality",
+}
+FACT_QA_PREFIX = "Based only on the supplied radiograph, "
+FACT_QA_SUFFIX = " Answer with exactly one word: YES, NO, or UNCERTAIN."
+FACT_ANSWERS = ("YES", "NO", "UNCERTAIN")
+
+
+def fact_question(entity):
+    """The standardized question of one observation."""
+    return FACT_QA_PREFIX + FACT_QUESTIONS[entity] + "?" + FACT_QA_SUFFIX
+
 
 REPORT_INSTRUCTION = (
     "You are a radiologist. Write the findings section of a chest X-ray report "
@@ -35,9 +64,6 @@ VERDICT_WORD = {
     C.VERDICT_CONTRADICTED: "CONTRADICTED",
     C.VERDICT_INSUFFICIENT: "INSUFFICIENT",
 }
-FACT_WORD = {C.POLARITY_PRESENT: "YES", C.POLARITY_ABSENT: "NO",
-             C.POLARITY_UNCERTAIN: "UNCERTAIN"}
-FACT_WORD_BY_LABEL_STATE = {"positive": "YES", "negative": "NO", "uncertain": "UNCERTAIN"}
 
 
 def build_instances(entries, task, facts_by_study=None, split=None):
@@ -61,13 +87,16 @@ def build_instances(entries, task, facts_by_study=None, split=None):
                         "reference": e.report["findings"]})
         elif task == "fact_prediction":
             for cond in C.CONDITIONS:
-                state = C.label_state(e.labels.get(cond))
-                if state is None:
-                    continue                # unknown label: no verdict to teach
+                lab = LS.resolve_label(e, cond)
+                target = LS.supervision_eligibility(lab)["fact_qa"]
+                if target is None:
+                    continue                # masked: no polarity / merged zero / no label / conflict
                 out.append({**base, "task": task, "condition": cond,
-                            "question": CONDITION_QUERY.format(subject=SUBJECTS[cond]),
-                            "target": FACT_WORD_BY_LABEL_STATE[state], "label_state": state,
-                            "label_value": e.labels[cond]})
+                            "question": fact_question(cond),
+                            "target": target, "label_state": lab.polarity,
+                            "label_value": e.labels.get(cond),
+                            "label_source": lab.label_source,
+                            "supervision_reason": LS.supervision_eligibility(lab)["reason"]})
         elif task == "verification":
             if facts_by_study is None:
                 raise ValueError("verification needs facts_by_study")
