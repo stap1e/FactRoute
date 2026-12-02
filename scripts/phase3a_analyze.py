@@ -353,6 +353,10 @@ def analyse_population(runs, steps, studies, name, n_boot, seed, entries_by_stud
             for p in r["pairs"]:
                 by_obs.setdefault(p["observation"], []).append(p)
             blk["sensitivity_per_observation"] = {o: DY.sensitivity(ps, cl, n_boot, seed) for o, ps in sorted(by_obs.items())}
+            # descriptive supplement only: the pairs are chained through shared patients
+            # into few connected components, which makes the clustered interval very coarse
+            blk["sensitivity_pair_level_unclustered"] = DY.sensitivity(
+                r["pairs"], {p["pair_id"]: p["pair_id"] for p in r["pairs"]}, n_boot, seed)
         out["checkpoints"][lb] = blk
     order = sorted(runs, key=lambda lb: steps[lb])
     out["contrasts"] = []
@@ -422,7 +426,7 @@ def _plots(res_mon, res_end, steps, fig_dir):
         ax.grid(alpha=0.3)
 
     def save(fig, name, note):
-        fig.text(0.99, 0.005, "PILOT_ONLY — " + note, ha="right", va="bottom", fontsize=7, color="0.4")
+        fig.text(0.99, -0.03, "PILOT_ONLY — " + note, ha="right", va="top", fontsize=7, color="0.4")
         p = os.path.join(fig_dir, name)
         fig.savefig(p, dpi=160, bbox_inches="tight")
         plt.close(fig)
