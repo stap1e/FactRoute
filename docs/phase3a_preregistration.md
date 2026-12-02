@@ -278,4 +278,34 @@ generated-report fact predictions.
 
 ## 12. Addenda (after launch)
 
-(none)
+**A1 — 2026-12-02 10:03 UTC: the B0 endpoint evaluation failed at its CheXbert step; labeler fixed before any post-training evaluation (fix `c6c4fd9`).**
+
+The first B0 run (card 1, 08:25:46–10:03:03, commit `70ebb78`) completed
+fact scoring (12,376 records, 3,512 s), the teacher-forced report loss
+(1,131 studies) and report generation (1,131 studies), then aborted with
+CUDA out of memory inside `CheXbertLabeler.label`: the wrapper passed all
+1,131 generated reports to the vendored model in one padded batch (one
+activation of 4.82 GiB next to the evaluated model). The 16-study cost
+benchmark could not show this; no process of another project was involved.
+
+* Nothing was recomputed: the three finished components are in the result
+  cache under their full keys (score `802ee38c…`, report_loss `503ca191…`,
+  generate `19b95141…`) and are reused unchanged.
+* Fix `c6c4fd9`: `CheXbertLabeler.label` chunks the forward (32 reports per
+  forward; `--batch-label`); the batch size is part of the clinical cache
+  key; the vendored model file is unchanged. Padding is masked, so the
+  statuses do not depend on the chunking — checked by a GPU test on real
+  reports (`tests/test_clinical_metrics_gpu.py`) and on the 1,131 generated
+  and 1,131 reference reports of the B0 run
+  (`scripts/phase3a_verify_label_batches.py` →
+  `phase3a/metrics/chexbert_label_batch_invariance.json`).
+* The B0 endpoint is completed by re-running the identical command: the
+  cached components are read and only CheXbert is computed. Its summary
+  therefore combines two commits (score / loss / generation at `70ebb78`,
+  CheXbert at `c6c4fd9`); between them the scoring path differs only by the
+  additive, uncalled `MedGemmaBackbone.frozen_path_digest`.
+* All post-training evaluations run on `c6c4fd9`. Cost: the failed attempt
+  used 1.62 GPU-h, every result of which is kept; the re-run needs about
+  0.05 GPU-h.
+* No CheXbert number existed before the fix; the cost benchmark labelled
+  16 reports in one batch and is not evidence.
