@@ -154,7 +154,7 @@ def main():
         "candidates": list(FACT_OPTIONS),
     }
     recs_b0 = MN.score_rows(bb0, rows, batch_size=args.batch_score)
-    col0 = TaskCollator(bb0.processor, max_length=cfg["training"]["sft_max_length"])
+    col0 = TaskCollator(bb0.processor, cfg["training"]["sft_max_length"])
     losses_b0 = {e.study_id: MN.teacher_forced_report_loss(bb0, col0, e, e.image_paths)[0] for e in entries}
     gens_b0 = generate_for_instances(
         bb0, build_instances(gen_entries, "report_sft"),
@@ -198,7 +198,7 @@ def main():
             "lora_B_max_abs": lora_b_max,
         }
         recs_b1 = MN.score_rows(bb1, rows, batch_size=args.batch_score)
-        col1 = TaskCollator(bb1.processor, max_length=cfg["training"]["sft_max_length"])
+        col1 = TaskCollator(bb1.processor, cfg["training"]["sft_max_length"])
         losses_b1 = {e.study_id: MN.teacher_forced_report_loss(bb1, col1, e, e.image_paths)[0] for e in entries}
         gens_b1 = generate_for_instances(
             bb1, build_instances(gen_entries, "report_sft"),
