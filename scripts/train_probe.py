@@ -54,9 +54,9 @@ def load_features(npz_path):
 
 def _rows(data, feature, condition, split):
     """(X, y, groups, study_ids) of one feature x observation x split."""
-    layered = f"study_ids|{split}" in data
+    layered = "study_ids|train" in data                      # the FORMAT is decided by the cache
     empty = (np.zeros((0, 0)), np.zeros((0,), dtype=int), np.zeros((0,), dtype=str), np.zeros((0,), dtype=str))
-    if layered and f"y|{condition}|{split}" not in data:
+    if layered and (f"study_ids|{split}" not in data or f"y|{condition}|{split}" not in data):
         return empty                                         # split not in the cache (Phase 3A: no test)
     if layered:
         ids = data[f"study_ids|{split}"]
@@ -149,8 +149,8 @@ def main():
            "note": "linear decodability of a report-derived label in a frozen representation; "
                    "not image truth; smoke scale is not evidence"}
     if args.probe == "linear":
-        min_support = ({dict(zip(("train", "val"), (int(x) for x in args.min_support.split(","))))
-                        if args.min_support else None})
+        min_support = (dict(zip(("train", "val"), (int(x) for x in args.min_support.split(","))))
+                       if args.min_support else None)
         report = probing.probe_report(X_tr, y_tr, parts["val"][0], parts["val"][1],
                                       parts["test"][0], parts["test"][1], groups_tr=g_tr,
                                       tune_threshold=args.tune_threshold,

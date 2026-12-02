@@ -121,7 +121,9 @@ def run_probes(cache, out_dir, min_support, permutations, features_by_obs, log):
                    "--min-support", min_support, "--out", out_dir]
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode != 0 or not os.path.exists(target):
-                log(f"[m3] FAILED {obs} / {feat}: rc={res.returncode} {res.stderr.strip()[-300:]}")
+                err = res.stderr.strip()[-300:]
+                kind = "SKIPPED" if ("no validation rows" in err or "is not in the cache" in err) else "FAILED"
+                log(f"[m3] {kind} {obs} / {feat}: rc={res.returncode} {err}")
                 continue
             made.append(target)
     return made
@@ -248,7 +250,8 @@ def main():
         print(f"[m3] {len(rows)} probe files -> {args.out}")
     elif args.cmd == "states":
         z, m = _load(args.cache)
-        out = {"label": LABEL, "cache": os.path.basename(args.cache), "checkpoint": m["cache_key"]["checkpoint"],
+        out = {"label": LABEL, "cache": os.path.basename(args.cache),
+               "checkpoint": (m.get("cache_key") or {}).get("checkpoint"),
                "states": fact_states(z, m, args.min_auc),
                "note": "two instruments only (probe on projected visual features, direct fact answer); the report "
                        "instrument needs the unaudited rule parser and is NOT used; every type is a CANDIDATE",
