@@ -200,3 +200,26 @@ def test_train_subset_manifest_selects_exactly_the_frozen_studies(tmp_path):
         assert len(sel["studies"]) == 4
         assert sorted(sel["studies"]) == sorted(s for p in sel["patients"] for s in counts[p])
     assert SB.read_manifest(path)[1] == sha
+
+
+def test_frozen_path_digest_depends_on_weights_only_not_on_dtype():
+    from factroute.models.medgemma import MedGemmaBackbone
+
+    def backbone(dtype, source=None):
+        bb = MedGemmaBackbone.__new__(MedGemmaBackbone)
+        bb._vision_tower, bb._projector = torch.nn.Linear(6, 6).to(dtype), torch.nn.Linear(6, 6).to(dtype)
+        if source is not None:                       # same values, stored in another dtype
+            bb._vision_tower.load_state_dict(source._vision_tower.state_dict())
+            bb._projector.load_state_dict(source._projector.state_dict())
+        return bb
+    torch.manual_seed(0)
+    a = backbone(torch.bfloat16)                     # the real model is loaded in bf16
+    d = a.frozen_path_digest()
+    assert d["n_tensors"] == 4 and d["n_params"] == 2 * (36 + 6) and len(d["sha256"]) == 64
+    assert backbone(torch.bfloat16, a).frozen_path_digest()["sha256"] == d["sha256"]   # same weights
+    assert backbone(torch.float32, a).frozen_path_digest()["sha256"] == d["sha256"]    # bf16 -> fp32 is exact
+    assert backbone(torch.bfloat16).frozen_path_digest()["sha256"] != d["sha256"]      # other weights
+    c = backbone(torch.bfloat16, a)
+    with torch.no_grad():
+        c._projector.weight[0, 0] += 1.0
+    assert c.frozen_path_digest()["sha256"] != d["sha256"]            # a changed tensor changes the digest
