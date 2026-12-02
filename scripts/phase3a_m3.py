@@ -189,8 +189,10 @@ def fact_states(z, ma, min_auc=0.7):
         pred_cf = (p1 >= thr).astype(int) if thr is not None else None
         pm = probing.binary_metrics(yv_e, p1)
         pm_cf = probing.binary_metrics(yv_e, p1, thr) if thr is not None else None
+        n_tr = (int((ytr == 1).sum()), int((ytr == 0).sum()))
         reliable = bool(pm["roc_auc"] is not None and pm["roc_auc"] >= min_auc
-                        and min(block["n_positive"], block["n_negative"]) >= 10)
+                        and min(block["n_positive"], block["n_negative"]) >= 10      # validation
+                        and min(n_tr) >= 30)                                        # training (probe table rule)
         qa, qa_ids = z.get(f"factqa|{obs}|{split}"), z.get(f"ids|factqa|{obs}|{split}")
         answer = {}
         if qa is not None and qa_ids is not None:
@@ -226,6 +228,8 @@ def fact_states(z, ma, min_auc=0.7):
 
         out[obs] = {**block,
                     "probe": {"feature": "projected", "C": chosen, "val_auc": pm["roc_auc"],
+                              "train_support": {"positive": n_tr[0], "negative": n_tr[1]},
+                              "reliability_rule": "val AUROC >= min_auc, >= 10 / 10 validation and >= 30 / 30 training rows of each class",
                               "val_accuracy": pm["accuracy"], "val_balanced_accuracy": pm.get("balanced_accuracy"),
                               "cross_fitted_threshold": thr,
                               "val_balanced_accuracy_cross_fitted": (pm_cf or {}).get("balanced_accuracy"),
