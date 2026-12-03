@@ -112,3 +112,53 @@ Original research hypotheses **H0–H6** remain preserved untouched. Four new **
   4. **`B2-Ctx` (Context-Conditioned Fact QA — H10 candidate):** `B1-Clean` report stream + balanced `(Image, Report Context, Question) → Image-supported Fact State` sampled over neutral, consistent, conflicting, and self-generated draft prefixes (training strictly on training-split contexts/labels!).
   5. **`CF-Matched-QA`:** `B1-Clean` + matched-pair Fact QA without ranking loss.
   6. **`CF-Matched` / `CF-Random` / `CF-Shuffle`:** Counterfactual ranking arms, if justified by `B2` / `B2-Ctx` visual-selectivity gaps. (`B5` stays deferred with its original definition.)
+
+---
+
+## 4. Pre-Training Verification Addendum on `10.20.49.122` (Committed Prior to Launching Task D)
+
+Executed `audit_task_d_protocol.py` (`b1e904a`, CPU + real MedGemma tokenizer with `add_special_tokens=False`, wall `13.4 s`, exit `0`) on `10.20.49.122` **before** launching or inspecting either `B1-Clean` or `B1-RandomDrop`:
+
+### 4.1 Manifest Integrity, Exposure & Schedule Parity Verification
+
+| Check | `B1-Raw` *(historical ref)* | `B1-Clean` | `B1-RandomDrop` | `Clean − RandomDrop` |
+|---|---:|---:|---:|---:|
+| Manifest SHA-256 verified | `7cc29c0065b9a1f7…` | **`7db744ff07685083…`** | **`353100805bd0597e…`** | Exact verified |
+| Studies (`AP / PA`) | 20,000 (`10,410 / 9,590`) | **19,842** (`10,272 / 9,570`) | **19,842** (`10,272 / 9,570`) | **`0` (`0 / 0`)** |
+| Unique patients | 8,094 | 8,080 | 8,073 | `+7` |
+| Total images (manifest / stepped) | 20,000 / 20,000 | **19,842 / 19,840** | **19,842 / 19,840** | **`0 / 0`** (`−160` vs. Raw) |
+| Dropped studies (`overlap`) | 0 | **158** (149 header-only + 9 `≤ 3w` stubs) | **158** (eligible complete; **retains all 158 incomplete**) | `0` overlap |
+| Dropped study mean / max words | — | `9.49` / `25` | `52.35` / — | Targets only incomplete stubs |
+| Dropped `No Finding == 1.0` count | — | `2` (incomplete headers) | `60` | `8,643 / 8,645` normals preserved |
+| Report words (`min / p01 / p05 / med / p95 / max`) | `1 / 11 / 20 / 45 / 90 / 249` | **`4 / 15 / 21 / 46 / 90 / 249`** | `1 / 11 / 20 / 45 / 90 / 249` | Short valid reports (`4–10w`: 25; `11–15w`: 219) preserved |
+| Short stub count (`≤ 3` words) | 9 | **`0`** | 9 | Eliminated in `B1-Clean` |
+| Supervised tokens (manifest) | 1,507,015 (`75.35`/study) | **1,504,121** (`75.81`/study) | 1,494,545 (`75.32`/study) | `+9,576` (`+0.64%`) |
+| Supervised tokens (exact 1,240 stepped windows) | 1,507,015 | **1,504,043** (`75.81`/study) | 1,494,392 (`75.32`/study) | **`+9,651` (`+0.6458%`)** (`−0.1972%` vs. Raw) |
+| Batch / Accum / Effective batch | `1 / 16 / 16` | **`1 / 16 / 16`** | **`1 / 16 / 16`** | **100% identical** |
+| Micro-batches / Unstepped tail | `20,000 / 0` | **`19,842 / 2`** | **`19,842 / 2`** | **100% identical** |
+| Scheduler horizon / Warmup / Executed steps | `1,250 / 62 / 1,250` | **`1,241 / 62 / 1,240`** | **`1,241 / 62 / 1,240`** | **100% identical** |
+| Snapshot steps | `[313, 625, 938, 1250]` | **`[310, 620, 930, 1240]`** | **`[310, 620, 930, 1240]`** | **100% identical** |
+| LR trajectory (`step 0 / 1 / 62 / 310 / 620 / 930 / 1240`) | `0 / 1.61e-6 / 1e-4 / 8.96e-5 / 5.48e-5 / 1.69e-5 / 0` | **`0 / 1.61e-6 / 1e-4 / 8.95e-5 / 5.42e-5 / 1.62e-5 / 2e-10`** | **Bit-identical to `B1-Clean`** | **100% identical** |
+
+### 4.2 Disease Distribution & Label Support Across All 14 CheXpert Conditions
+
+Maximum absolute prevalence difference between `B1-Clean` and `B1-RandomDrop` is **`0.00408` (`0.41` percentage points)** across all 14 conditions (`enlarged_cardiomediastinum`, reflecting ICU/portable AP enrichment of header-only targets) and **`0.00317` (`0.32` percentage points)** across the 5 main observations:
+
+| Observation | `B1-Raw` Pos (`%`, Def. Sup.) | `B1-Clean` Pos (`%`, Def. Sup.) | `B1-RandomDrop` Pos (`%`, Def. Sup.) | `Δ%` (`Clean − RDrop`) |
+|---|---:|---:|---:|---:|
+| `cardiomegaly` *(5-main)* | 2,403 (`12.02%`, 2,935) | 2,382 (`12.00%`, 2,913) | 2,382 (`12.00%`, 2,911) | `0.00%` |
+| `edema` *(5-main)* | 1,930 (`9.65%`, 3,129) | 1,889 (`9.52%`, 3,007) | 1,916 (`9.66%`, 3,104) | `−0.14%` |
+| `consolidation` *(5-main)* | 494 (`2.47%`, 1,224) | 465 (`2.34%`, 1,167) | 488 (`2.46%`, 1,213) | `−0.12%` |
+| `atelectasis` *(5-main)* | 3,105 (`15.52%`, 3,171) | 3,044 (`15.34%`, 3,109) | 3,071 (`15.48%`, 3,137) | `−0.14%` |
+| `pleural_effusion` *(5-main)* | 3,144 (`15.72%`, 4,260) | 3,083 (`15.54%`, 4,164) | 3,112 (`15.68%`, 4,221) | `−0.15%` |
+| `lung_opacity` | 4,031 (`20.16%`, 4,265) | 3,947 (`19.89%`, 4,179) | 4,007 (`20.20%`, 4,238) | `−0.30%` |
+| `support_devices` | 3,671 (`18.36%`, 3,862) | 3,564 (`17.96%`, 3,752) | 3,627 (`18.28%`, 3,817) | `−0.32%` |
+| `pneumonia` | 1,341 (`6.71%`, 2,973) | 1,318 (`6.64%`, 2,936) | 1,331 (`6.71%`, 2,957) | `−0.07%` |
+| `pneumothorax` | 666 (`3.33%`, 2,493) | 654 (`3.30%`, 2,352) | 660 (`3.33%`, 2,469) | `−0.03%` |
+| `lung_lesion` | 491 (`2.46%`, 546) | 485 (`2.44%`, 540) | 485 (`2.44%`, 540) | `0.00%` |
+| `enlarged_cardiomediastinum` | 347 (`1.74%`, 576) | 266 (`1.34%`, 488) | 347 (`1.75%`, 576) | `−0.41%` |
+| `fracture` | 329 (`1.65%`, 429) | 328 (`1.65%`, 428) | 326 (`1.64%`, 426) | `+0.01%` |
+| `pleural_other` | 117 (`0.59%`, 125) | 109 (`0.55%`, 117) | 116 (`0.58%`, 124) | `−0.04%` |
+| `no_finding` | 8,645 (`43.23%`, 8,645) | 8,643 (`43.56%`, 8,643) | 8,585 (`43.27%`, 8,585) | `+0.29%` |
+
+**Protocol Lock:** This verified pre-training audit is committed on `10.20.49.122` prior to launching or inspecting `B1-Clean` and `B1-RandomDrop` training runs. Primary comparison is strictly **`B1-Clean` vs. `B1-RandomDrop`** (matched exposure, steps, schedule, and server); comparisons to historical `B1-Raw` (`1,250` steps, `20,000` studies, `10.20.49.124`) and `B0` are secondary.
