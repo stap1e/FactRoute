@@ -1,0 +1,14 @@
+method: b1_randomdrop_report_sft
+# Phase 3A++ matched random-drop baseline arm (PENDING_APPROVAL / NOT_RUN):
+# Identical to configs/pilot/b1_clean_pilot20k.yaml, passed with the
+# projection-and-image-count matched random-drop manifest
+# (--studies-file <outputs_root>/phase3a_pp/manifests/pilot_train_20k_b1_randomdrop_seed2026.jsonl)
+# dropping an equal count of eligible complete targets (exact same study count,
+# AP/PA counts, optimizer steps, and LR schedule as B1-Clean).
+task: report_sft
+inherit_base: configs/baselines/b1_report_sft.yaml
+dataset: mimic_cxr
+training:
+  epochs: 1
+  # 25 / 50 / 75 / 100 % of the 1,240 executed optimizer steps (19,842 studies / 16)
+  snapshot_steps: [310, 620, 930, 1240]

@@ -1,0 +1,15 @@
+method: b1_clean_report_sft
+# Phase 3A++ clean baseline arm (PENDING_APPROVAL / NOT_RUN):
+# Identical to configs/pilot/b1_pilot20k.yaml (original B1 report SFT, LoRA
+# Setting A, AdamW lr=1e-4, cosine 5% warmup, clip=1.0, effective batch 16,
+# seed 2026, 1 epoch), passed with the deterministic training-only clean
+# manifest (--studies-file <outputs_root>/phase3a_pp/manifests/pilot_train_20k_b1_clean_seed2026.jsonl)
+# excluding confirmed clinically empty / header-only targets while preserving
+# all valid normal reports.
+task: report_sft
+inherit_base: configs/baselines/b1_report_sft.yaml
+dataset: mimic_cxr
+training:
+  epochs: 1
+  # 25 / 50 / 75 / 100 % of the 1,240 executed optimizer steps (19,842 studies / 16)
+  snapshot_steps: [310, 620, 930, 1240]
