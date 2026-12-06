@@ -1,63 +1,75 @@
 # FactRoute Phase 3A++ — Final Scientific Decision and Provenance Ledger
 
-**Base Remote Revision:** `e00103fc9ecbe3a6abbc25e97622c27eae87e411` (`<repo_root>` on `10.20.49.124`, clean tree; `origin/main` untouched at `790965f`; nothing pushed).
-**GPU Consumed in Phase 3A++:** **`0.000` GPU-hours** (Tasks A, B, C, Task D panel/leakage prep, and Task E manifest/readiness checks ran cleanly on remote CPU; Task D GPU diagnostics [`~0.87` GPU-h `≤ 2.0` GPU-h ceiling] are **`BLOCKED`** because all 8 host GPUs were occupied by external user `lyj` training processes throughout this session; Task E training [`~10.17` GPU-h] is **`PENDING_APPROVAL`** / **`NOT_RUN`**).
+**Authoritative Execution Server:** `10.20.49.122` (`nudt`, Tasks A, B, C1, C2, D)  
+**Authorized Evaluation Assist Server:** `10.20.49.124` (`ubuntu`, Task E evaluation only — user-authorized due to 8/8 external GPU occupancy on `10.20.49.122`; historical artifacts preserved untouched; outputs mirrored back to `10.20.49.122`)  
+**Backbone:** MedGemma 1.5-4B-IT (`config.json` SHA-1 `e7fd455ed9ac13bd8f081a11e6ff8ff2356f0fda`, LoRA Setting A)  
+**GPU Budget Ledger:**
+- **Migration & cross-server compatibility (tracked separately):** **`0.1012` GPU-h** (`10.20.49.122` Card 5).
+- **Task C GPU diagnostics (ceiling `2.0` GPU-h):** **`0.4717` GPU-h** (`0.1658` C1 + `0.3059` C2 on `10.20.49.122`).
+- **Tasks D & E training + full validation evaluation (ceiling `11.0` GPU-h):** **`10.3378` GPU-h** (`6.4377` Task D on `10.20.49.122` + `3.9001` Task E on `10.20.49.124`).
+- **Total experimental GPU cost (Tasks C + D + E):** **`10.8095` GPU-h ≤ `13.0` GPU-h ceiling**.
 
 ---
 
-## 1. Executive Synthesis: What Phase 3A++ Established
+## 1. Scientific Verdict on the Five Core Questions (Section 8)
 
-1. **Tightened Evidence & Audit Boundaries (Task A, `REMOTE_VERIFIED`):**
-   - Verified all 14-all and 5-main CheXbert denominators (`n = 1,131`, `5,655` / `15,834` cells), all 28 cache keys (1 preprocessing config, 1 library bundle), and exact scopes of the 16-study B0/step-0 and 12-study LoRA `α=0/1` equivalence checks.
-   - Replaced overly broad Phase 3A+ phrases ("zero implementation defects", "visual ranking did not degrade") with exact check scopes and explicit TOST equivalence margins.
-   - Exposed `3.09×–4.71×` outcome-conditioned oversampling of `ap_ho_fail` in Phase 3A+ diagnostic panels: IPW-reweighting Phase 3A+ Task D1 to true validation stratum shares shows that `ref_prefix_noleak` is **not** a uniform global win (`0.2733` IPW vs. B1 `free` `0.3123`, because PA headers suppress PA recall `0.347 → 0.123`), whereas **`conflict_prefix` collapse is even sharper under IPW (`B1 0.0270` vs. `B0 0.2013`)**!
-2. **Local Conditional Supervision Explains the Header Trap Precisely (Task B / H7, `REMOTE_VERIFIED`):**
-   - Although header-only targets are only `0.79%` of the 20k training set (`158 / 20,000`), **local conditional supervision** on `"Portable AP … is submitted."` is **`P_data(EOT | header) = 110 / 112 = 98.21%`** (`850 / 858 = 99.07%` in full 145k train!), compared to **`0 / 735 = 0.00%`** (`0 / 5,555` in full train) on `"PA and lateral … provided."` — matching B1's learned post-header `P_model(EOT) = 95.4–98.6%` vs. `0.3–1.3%`!
-   - Furthermore, AP header-only training targets are massively enriched for acute ICU pathology (`enlarged_cardiomediastinum` **26.8×**, `consolidation` **5.8×**, `support_devices` **2.3×**, `pneumothorax` **2.1×**, `lung_opacity` **2.0×**, `edema` **1.9×**, `no_finding` `0.8%` vs. `30.5%`), steering sick AP validation scans into the `"…is submitted."` prefix. Causal verification requires Task E (`B1-Clean` vs. `B1-RandomDrop`).
-3. **89.0% of Log-Odds Shift Is Affine Scale + Prior Shift, Alongside Specific View-Confounded Degradation (Task C / H8, `PILOT_OBSERVED`, post hoc):**
-   - 5-fold patient-grouped cross-fitted `s_B1 = a_k s_B0 + b_k + resid_k` explains **`R²_oof = 0.8895`** of B1's `YES`-vs.-`NO` log-odds (`a ≈ 0.213`), reproducing `98%` of B1's NLL and confidence change and `71%` of its pooled AUROC dip (`0.9193 → 0.9116` affine vs. `0.9085` B1 raw; pooled `ΔAUROC = −0.0108 [−0.0209, −0.0009]`, statistically negative!).
-   - Tight TOST visual-ranking preservation (`≤ 0.022–0.041`) holds on `edema`, `pleural_effusion`, `consolidation`, and `cardiomegaly` (`R²_oof = 0.795–0.864`), while matched-pair `pairwise_accuracy` (`+0.0155`) carries a pigeonhole TOST margin of `±0.067` (cannot rule out `−4.5 pp`).
-   - **`pneumothorax` (`ΔAUROC = −0.0881 [−0.193, −0.005]`, `R²_oof = 0.559`)** combines an AP discrimination drop (`0.717 → 0.653`; PA stayed `0.736 → 0.749`) with a **`+0.433`-nat AP-vs.-PA residual shift** (`corr(resid, AP) = +0.272`). **`support_devices` (`−0.0968 [−0.258, +0.075]`)** remains intact on PA (`0.932 → 0.909`) while AP was already near chance in B0 (`0.516 → 0.365` on `7` AP negatives).
-4. **Multi-Channel Leakage Audit & Staged Independent Contextual Diagnostics (Task D / H9):**
-   - Audited Phase 3A+'s `ref_prefix_noleak` beyond CheXbert positives and found **`99.0%` explicit view/projection words (`AP/PA/portable/lateral`)**, explaining its strong prior-leakage shift in `no_image` Fact QA.
-   - Froze two verified panels (`task_d1_ho96_panel.json` [`3944f1cc…`] and strictly patient-disjoint `task_d2_indep_2x2_panel.json` [`7882b569…`]: 52 pairs, 94 clean patients, `0` overlap with `ho_96`/Phase 3A+ D1, `0.0%` projection/uncertainty/device leakage in `2×2 Ctx±`, plus 69/91 naturally self-generated erroneous openings harvested from B1/B0) and staged turnkey GPU scripts (`~0.87` GPU-h total, **`BLOCKED`** pending an idle GPU).
-5. **Turnkey Clean SFT Baseline Readiness (Task E, `REMOTE_VERIFIED` prep / `PENDING_APPROVAL` training):**
-   - Audited all `20,000` training targets (`0` borderline remaining), excluding `158` confirmed header-only/empty stubs (`138 AP + 20 PA`) while preserving all `100` valid short normal/clinical targets. Built and verified SHA-256 manifests for **`B1-Clean`** (`7db744ff…`) and projection-matched **`B1-RandomDrop`** (`35310080…`), exact `19,842` studies / `1,240` executed steps / `62` warmup steps each, `16/16` collator checks passed, configs `configs/pilot/b1_{clean,randomdrop}_pilot20k.yaml` ready (`~10.17` GPU-h total).
+All primary inferences compare **`B1-Clean`** vs. matched **`B1-RandomDrop`** (`19,842` studies, `10,272 AP / 9,570 PA`, `1,240` executed optimizer steps, `1,241` cosine horizon, `62` warmup steps, `seed = 2026`, `n = 1,131` full validation set). Single-seed results establish **pilot/baseline causal evidence**, NOT definitive multi-seed confirmation, and MIMIC-CXR CheXbert/CheXpert labels remain **report-derived agreement**, NOT independent radiologist image truth.
+
+| Scientific Question | Verdict (`PILOT_OBSERVED`, `seed = 2026`) | Quantitative Evidence |
+|---|---|---|
+| **1. Does targeted supervision cleaning eliminate premature termination?** | **YES — Completely (`0.00%`)** | AP header-only rate drops from **`8.26%` (`50/605`)** in `B1-RandomDrop` and **`15.87%` (`96/605`)** in `B1-Raw` to **`0.00%` (`0/605`)** in `B1-Clean` (`Clean − RDrop = −8.26 pp`, patient-clustered 95% CI **`[−12.34, −4.62 pp]`**). Canonical AP post-header `P(<end_of_turn>)` collapses from **`0.9848` (`+4.74` nats, `100%` top-1)** in `B1-RandomDrop` to **`0.0011` (`−6.43` nats, `0%` top-1)** in `B1-Clean` (**`−11.17`-nat causal swing**). |
+| **2. Does it improve report agreement beyond random removal?** | **YES — Statistically grounded on Micro F1, AP Macro/Micro F1, and 14-All Macro/Micro F1** | **`B1-Clean` vs. `B1-RandomDrop`:** Overall 5-main Micro F1 **`0.5127` vs. `0.4679`** (**`+0.0448`**, CI `[+0.0153, +0.0743]`); Overall 5-main Macro F1 **`0.3119` vs. `0.2850`** (`+0.0269`, CI `[−0.0000, +0.0531]`); **AP 5-main Macro F1 `0.2920` vs. `0.2581`** (**`+0.0340`**, CI `[+0.0012, +0.0653]`); **AP 5-main Micro F1 `0.4989` vs. `0.4489`** (**`+0.0500`**, CI `[+0.0138, +0.0881]`); 14-all Macro **`+0.0233`** (`[+0.0061, +0.0406]`) & Micro **`+0.0465`** (`[+0.0254, +0.0671]`). PA 5-main Macro F1 is tied (`0.3551` vs. `0.3551`, both exceeding `B0` `0.3228`). Secondary vs. `B1-Raw`: **`+0.0624` Macro / `+0.0883` Micro**. |
+| **3. Does it preserve visual discrimination?** | **YES — Preserved overall (with selective `pneumothorax` SFT drop intact)** | Pooled mean AUROC across 10 observations: `B0 = 0.7964`, `B1-Raw = 0.7879`, **`B1-Clean = 0.7929`**, `B1-RandomDrop = 0.7953`. Matched-pair pairwise visual ranking (`323` pairs): **`B1-Clean = 0.8421`** (dyadic `[0.800, 0.884]`, pigeonhole `[0.764, 0.904]`) vs. `B1-RandomDrop = 0.8266` (`Δ = +0.0155`, spans zero) and `B0 = 0.8204`. `B1-Clean` lifts `cardiomegaly` AUROC (`0.8597` vs. `RDrop 0.8366`, CI `[+0.005, +0.043]`), while `pneumothorax` AUROC drop vs. `B0` (`−0.080`, CI `[−0.166, −0.007]`) and `~5×` affine logit compression (`median a = 0.197`, `R²_oof = 0.884`) persist unchanged. |
+| **4. Does it reduce stock-report concentration?** | **NO (marginal only; distinct mechanism)** | Top-3 exact share shifts only from `36.25%` (`B1-Raw`) / `35.28%` (`B1-RandomDrop`) to **`33.95%`** (`B1-Clean`; Jaccard-0.80 top-3 `42.35% / 38.90% → 37.40%`), remaining well above `B0` (`21.49%` exact) and reference (`2.65%`). Mean length rises modestly (`27.9 / 32.1 → 33.5` words vs. `B0 57.0`), leaving `−14.1 pp` 5-main micro recall gap vs. `B0` (`0.4435` vs. `0.5847`, at `+10.7 pp` higher precision `0.6074` vs. `0.5006`). |
+| **5. Does it improve textual-context robustness?** | **NO — Conflict-prefix override persists unabated** | On the strictly patient-disjoint 2×2 panel (`7882b569…`, `52` pairs / `74` pair patients), `B1-Clean` still follows conflicting text **`86.54%`** (follows image `13.46%`, dyadic CI `[6.3%, 20.6%]`) vs. `B1-RandomDrop` **`90.38%`** (`Δ = +3.85 pp`, dyadic CI `[−0.7, +8.4 pp]`), `B1-Raw` `89.42%`, and `B0` `91.35%`. Text dominates image `7.5×` (`+2.82` vs. `+0.37` nats), `I+_C-` continuation recovery is **`0 / 24 (0.0%)`**, `I-_C+` full-text false positives are **`24 / 24 (100.0%)`**, and natural self-erroneous opening recovery is **`0 / 30 (0.0%)`**. |
+
+### Additional Confirmed Finding from Task C1 (Objective #1)
+- Forced-continuation (`min_new_tokens=30`, diagnostic only) recovered content on the 96 `B1-Raw` AP header-only failures (`3944f1cc…`) is **strongly image-dependent**, NOT a token-budget artifact: `correct_image` achieves `0.3898 / 0.5852` 5-main Macro/Micro F1 (`96/96` unique) vs. `no_image` `0.0000 / 0.0000` (`1/96` boilerplate; `ΔMacro = +0.3898 [+0.305, +0.479]`), `fixed_random_image` `0.1210 / 0.2138` (`ΔMacro = +0.2687 [+0.164, +0.378]`), and `matched_opposite_image` `0.1313 / 0.2308` (`ΔMacro = +0.2485 [+0.121, +0.376]`, `6.3×` target positive flip: `36.5%` vs. `5.8%`, `Δ = +30.8 pp [+17.0, +44.0 pp]`).
 
 ---
 
-## 2. Hypothesis Matrix (Preserved H0–H6 vs. Exploratory H7–H10)
+## 2. Preserved Hypothesis Registry (H0–H6 Unchanged; H7–H10 Updated)
 
-- **H0–H6:** Preserved completely untouched in `docs/phase3a_preregistration.md` (none confirmed or refuted). **H3 gates selective supervision routing and H4 ONLY** (not independent `B2`, context-conditioned Fact QA `H10`, or counterfactual `CF-*` arms). **M4 and adaptive routing remain deferred.**
-- **H7 (Local Supervision Amplification):** Strong training-data support (`P_data(EOT | "…is submitted.") = 98.2%` vs. `0.0%` PA); causal test (`B1-Clean` vs. `B1-RandomDrop`) **`PENDING_APPROVAL`**.
-- **H8 (Semantic Discrimination Preservation Despite Logit-Scale Changes):** **`PILOT_OBSERVED`** (`R²_oof = 0.890`, tight TOST on 4 core findings; genuine AP/view-confounded drop on `pneumothorax`).
-- **H9 (Textual Override of Visual Evidence):** Partially **`PILOT_OBSERVED`** (IPW `conflict_prefix` F1 `0.027` vs. B0 `0.201`); strictly patient-disjoint `2×2` GPU verification **`BLOCKED`** by external GPU occupancy (`~0.87` GPU-h staged).
-- **H10 (Evidence-Grounded Expression via Context-Aware Supervision):** **`NOT_RUN`** (Stage B candidate `(Image, Report Context, Fact Question) → Image-supported Fact State`, gated behind `B1-Clean` validation + approval).
-
----
-
-## 3. Complete Phase 3A++ Provenance, Resource & Exit-Code Ledger
-
-All tasks executed on `10.20.49.124` inside conda env `rg` and isolated worktree `<outputs_root>/phase3a_pp/worktree` at commit `e00103fc9ecbe3a6abbc25e97622c27eae87e411`.
-
-| Task | Script / Artifact | Manifest / Sheet Hash | Sample Count | Runtime | GPU-h | Exit | Status |
-|---|---|---|---:|---:|---:|---:|---|
-| **Task A** | `diag_pp_a_audit.py` $\to$ `metrics/task_a_audit.json` | Val `ba794c35…`, 28 cache keys | 1,131 val / 3 panels | `7 s` | `0.000` | `0` | `REMOTE_VERIFIED` |
-| **Task B** | `diag_pp_b_local_sup.py` $\to$ `metrics/task_b_local_supervision.json` | Pilot train `7cc29c00…` + full train `5c724206…` | 20,000 + 145,471 | `20 s` | `0.000` | `0` | `REMOTE_VERIFIED` |
-| **Task C** | `diag_pp_c_affine_decomp.py` $\to$ `metrics/task_c_affine_decomp.json` | Endpoint `step0000` & `step1250` records | 2,198 facts (433 pats) | `13 s` | `0.000` | `0` | `REMOTE_VERIFIED` (`PILOT_OBSERVED`) |
-| **Task D (CPU)** | `diag_pp_d_panel_and_leakage_cpu.py` $\to$ `task_d_panel_and_leakage_audit.json` + 2 frozen panels | `3944f1cc…` (`ho96`), `7882b569…` (`2×2`) | 96 HO + 52 indep. pairs (94 pats) | `18 s` | `0.000` | `0` | `REMOTE_VERIFIED` |
-| **Task D (GPU)** | `diag_pp_d1_forced_cont_gpu.py` + `diag_pp_d2_2x2_context_gpu.py` (`py_compile` OK) | Same 2 frozen panels, `step0000` & `step1250` | 96×3 + 52 + 52 pairs×6 + 60 nat. | — | est. `0.87` (`≤ 2.0`) | — | **`BLOCKED`** (all 8 host GPUs busy by external `lyj` jobs) |
-| **Task E (Prep)** | `build_pp_e_clean_manifests.py` $\to$ `task_e_clean_manifests_summary.json` + 2 manifests + 2 YAML configs | Clean `7db744ff…`, RDrop `35310080…` | 20,000 audited; 19,842 each; 16×2 collator | `28 s` | `0.000` | `0` | `REMOTE_VERIFIED` |
-| **Task E (Train)** | `B1-Clean` + `B1-RandomDrop` (1 epoch + full-val endpoint + conflict eval) | Clean `7db744ff…`, RDrop `35310080…`, sheet `ba794c35…` | 19,842 train / 1,131 val each | — | est. `10.17` | — | **`PENDING_APPROVAL`** / **`NOT_RUN`** |
-| **Task F** | VinDr-CXR test eval + seeds `1024, 42` replication + human parser audit | — | 3,000 PA test / 2 seeds / 100+100 | — | est. `~4.0` + `~9.9` | — | **`BLOCKED`** / **`PENDING_APPROVAL`** / **`NOT_RUN`** |
-| **Task G** | Stage B overall comparison (`B1-Clean`, `B1-Clean-Ext`, `B2`, `B2-Ctx`, `CF-*`) | — | — | — | separate | — | **`NOT_RUN`** |
-
-**Hard-stop compliance:** Zero test-split access, zero backbone changes, zero unapproved training runs, zero hyperparameter searches, zero additional seeds, zero router code, zero restricted downloads, zero `git push`, zero edits to `experiments/RESULTS.md` or `docs/phase3a_preregistration.md`, and zero interference with external GPU processes (`lyj`).
+- **Original Hypotheses H0–H6 & Preregistration (`docs/phase3a_preregistration.md`):** Preserved completely unaltered (none fabricated or overwritten; `experiments/RESULTS.md` untouched). **H3 gates selective supervision routing and H4 ONLY** — H3 does NOT gate ordinary Fact QA (`B2`), context-conditioned Fact QA (`B2-Ctx` / H10), or counterfactual ranking arms. **M4 and adaptive routing remain deferred.**
+- **H7 (Local Supervision Amplification):** **Supported in single-seed causal intervention (`PILOT_OBSERVED`).** Targeted removal of the `158` confirmed header-only/empty targets (`0.79%` global, `98.2%` local `P_data(EOT | header)`) completely eliminates AP premature termination (`0/605` vs. `50/605` `B1-RandomDrop`, `−11.17`-nat post-header EOT swing) and significantly improves AP & overall Micro/14-all CheXbert F1. Requires multi-seed replication (`1024`, `42`) before claiming full confirmation.
+- **H8 (Semantic Discrimination Preservation Despite Logit-Scale Changes):** **Supported across all three SFT arms (`PILOT_OBSERVED`).** `B1-Clean`, `B1-RandomDrop`, and `B1-Raw` all show `~5×` affine logit compression (`a ≈ 0.20`, `R²_oof = 0.88–0.91`), intact overall visual ranking (`AUROC 0.788–0.795`, matched-pair `0.827–0.842`), and persistent selective `pneumothorax` AUROC degradation vs. `B0` (`−0.080`).
+- **H9 (Textual Override of Visual Evidence):** **Supported with crucial nuance (`PILOT_OBSERVED`).** Severe textual-context override (`86.5%–91.4%` text-following in 2×2 conflict Fact QA; `0%–4%` continuation recovery on `I+_C-`) is already native to pretrained `B0` and **persists unabated after clean report SFT (`B1-Clean`)**, while SFT further compresses log-odds `3.3×–4.7×`, adds a negative `Img × Txt` interaction (`−0.40` nats), and drives self-generated erroneous opening recovery to `0/30` (`0%`).
+- **H10 (Evidence-Grounded Expression via Context-Aware Supervision):** **`NOT_RUN` — Strongly Motivated Next Stage B Hypothesis.** Because `B1-Clean` recovers report generation (`0%` HO, `0.5127` 5-main Micro F1, exceeding `B0` on PA) while conflict-prefix vulnerability (`86.5%` text override, `0%` continuation recovery) persists completely unchanged, **the exact Section 8 criterion is triggered**: recommend a future controlled Stage B comparison between **ordinary Fact QA (`B2`)** and **context-conditioned Fact QA (`B2-Ctx`, H10)** on top of the validated `B1-Clean` baseline.
 
 ---
 
-## 4. Evidence-Based Recommendation for the Next Phase
+## 3. Complete Provenance, Command, Exit-Code & GPU-Hour Ledger
 
-1. **Immediate (once 1 host GPU clears, `~0.87` GPU-h already within Phase 3A++'s `2.0` GPU-h diagnostic scope):** Execute the two staged Task D GPU scripts (`diag_pp_d1_forced_cont_gpu.py` and `diag_pp_d2_2x2_context_gpu.py`) to directly measure (a) whether forced continuation on `ho_96` depends on the actual radiograph vs. `no_image`/`random`/`matched_opposite`, and (b) exact `2×2` Image vs. Text dominance ratios on the strictly patient-disjoint 52-pair panel and natural self-erroneous openings.
-2. **Next Approval Gate (`~10.17` GPU-h, Task E):** Approve launching **`B1-Clean` (`7db744ff…`)** and **`B1-RandomDrop` (`35310080…`)** (`seed = 2026`, 1 epoch, full-val endpoint + conflict-prefix eval) to causally test **H7** and establish whether a clean SFT baseline eliminates premature termination while retaining textual override (**H9**) and logit compression (**H8**).
-3. **Following `B1-Clean` Validation:** Authorize (a) 2-seed replication (`1024`, `42`) of the winning clean baseline, (b) PhysioNet VinDr-CXR evaluation-only test access + human parser audit so claims move beyond report-derived labels, and (c) Stage B evaluation of **`B2-Ctx` (H10)** against `B1-Clean`, `B1-Clean-Extended`, `B2`, and `CF-Matched-QA`.
+| Stage / Task | Host / GPU | Git Rev | Key Input / Output Hashes | Command / Script | Wall Time | GPU-h | Peak VRAM | Exit |
+|---|---|---|---|---|---:|---:|---:|---:|
+| **Task A** Preflight & `prepare_mimic.py` + `audit_122_readiness.py` | `10.20.49.122` / CPU | `b1e904a` | `train.jsonl` `5c724206…`, `val.jsonl` `d411a721…`, MedGemma `e7fd455e…`, `23,361` imgs (`0` miss) | `prepare_mimic.py` + `audit_122_readiness.py` | `~520 s` (incl. 51.5 GB rsync) | `0.0000` | — | `0` |
+| **Task B** Pytest CPU (`250p/1s`) + Tokenizer (`1p`) + GPU (`3p`) | `10.20.49.122` / Card 5 | `b1e904a` | Clean detached worktree | `pytest` (CPU / `real_tokenizer` / `gpu`) | `219 s` (`79 s` GPU) | `0.0219` *(sep.)* | — | `0` |
+| **Task B** Cross-server B0/B1-Raw compat (16 studies + ULP check) | `10.20.49.122` / Card 5 | `b1e904a` | `val_sheet` `ba794c35…`, `B1-Raw` `09b5e9e4…` | `verify_122_compat.py` + follow-up | `285.3 s` | `0.0793` *(sep.)* | `9.62 GB` | `0` |
+| **Task C1** Forced-cont × 4 image interventions (`n = 96` / `52`) | `10.20.49.122` / Card 5 | `b1e904a` | Panel `3944f1cc…`, `B1-Raw` `09b5e9e4…` | `diag_pp_d1_forced_cont_gpu.py` | `597.0 s` | **`0.1658`** | `8.59 GB` | `0` |
+| **Task C2** Indep. 2×2 Image×Context (`B0` vs. `B1-Raw`) | `10.20.49.122` / Card 6 | `b1e904a` | Panel `7882b569…` (`52` pairs, `94` pts) | `diag_pp_d2_2x2_context_gpu.py --ckpts b0,b1raw` | `1,101.4 s` | **`0.3059`** | `8.65 GB` | `0` |
+| **Task D (Audit)** Pre-training audit & protocol lock commit | `10.20.49.122` / CPU | `88aaf65` | Clean `7db744ff…`, RDrop `35310080…` | `audit_task_d_protocol.py` + `git commit` | `13.4 s` | `0.0000` | — | `0` |
+| **Task D (Train)** `B1-Clean` (`1,240` steps, 1 epoch, `seed=2026`) | `10.20.49.122` / Card 5 | `88aaf65` | `ckpt_final` SHA-256 `85884a14dc15f0b2…` | `scripts/train.py -c configs/pilot/b1_clean_pilot20k.yaml --studies-file …` | `11,507.3 s` | **`3.1965`** | `10.46 GB` | `0` |
+| **Task D (Train)** `B1-RandomDrop` (`1,240` steps, 1 epoch) | `10.20.49.122` / Card 6 | `88aaf65` | `ckpt_final` SHA-256 `0ced39d8047a55a8…` | `scripts/train.py -c configs/pilot/b1_randomdrop_pilot20k.yaml --studies-file …` | `11,668.3 s` | **`3.2412`** | `10.46 GB` | `0` |
+| **Task E (Eval)** `B1-Clean` full `1,131`-study val monitor | `10.20.49.124` / Card 0 *(auth.)* | `2bc848d` | Sheet `ba794c35…`, adapter `85884a14…` | `scripts/phase3a_monitor.py run --label b1_clean_final` | `6,433 s` | **`1.7869`** | `9.88 GB` | `0` |
+| **Task E (Eval)** `B1-RandomDrop` full `1,131`-study val monitor | `10.20.49.124` / Card 1 *(auth.)* | `2bc848d` | Sheet `ba794c35…`, adapter `0ced39d8…` | `scripts/phase3a_monitor.py run --label b1_randomdrop_final` | `6,451 s` | **`1.7919`** | `9.88 GB` | `0` |
+| **Task E (Probe)** 4-model canonical AP/PA post-header EOT | `10.20.49.124` / Card 0 *(auth.)* | `2bc848d` | `n = 60` stratified studies, all 4 models | `eval_task_e_eot_probe_gpu.py` | `214.4 s` | **`0.0596`** | `8.34 GB` | `0` |
+| **Task E (2×2)** Indep. 2×2 Context (`B1-Clean` vs. `B1-RandomDrop`) | `10.20.49.124` / Card 1 *(auth.)* | `2bc848d` | Panel `7882b569…`, adapters `85884a14…`/`0ced39d8…` | `diag_pp_d2_2x2_context_gpu.py --ckpts b1clean,b1rdrop` | `942.0 s` | **`0.2617`** | `8.65 GB` | `0` |
+| **Task E (Stats)** Full 4-way CPU analysis (`B = 2,000` boot + dyadic) | `10.20.49.124` / CPU | `2bc848d` | `task_e_fourway_analysis.json` | `analyze_task_e_fourway.py` | `209.1 s` | `0.0000` | — | `0` |
+| **TOTALS** | | | | **Migration/Compat (sep.): `0.1012` \| Task C: `0.4717 / 2.0` \| Tasks D+E: `10.3378 / 11.0`** | | **`10.8095 / 13.0` exp.** | | **All `0`** |
+
+### Recorded Deviations & Hard-Stop Compliance
+1. **CUDA runtime difference on `10.20.49.122`:** Retained native `torch 2.6.0+cu124` (driver `550.135`, max CUDA `12.4`) while aligning `transformers 5.8.0`, `peft 0.19.1`, `accelerate 1.13.0`, `pytest 9.1.1`; quantified exact ±1 ULP `bf16` cross-server bounds in `docs/server_migration_and_sync_report.md`.
+2. **User-authorized Task E evaluation assist on `10.20.49.124`:** After Task D finished on `10.20.49.122`, all 8 GPUs on `10.20.49.122` were occupied by external users; with explicit user approval, Task E evaluation ran on `10.20.49.124` idle Cards `0` and `1` using SHA-256-verified adapters pulled from `122`, preserving all historical `124` artifacts and mirroring all Task E outputs back to `122`.
+3. **Hard-stop compliance:** Zero additional random seeds, zero `B2–B7` or counterfactual or context-conditioned training, zero M4/routing code, zero full-dataset training, zero test-split model evaluation, zero restricted dataset downloads, zero `git push`, zero edits to `experiments/RESULTS.md` or `docs/phase3a_preregistration.md`, and zero interference with external GPU jobs.
+
+---
+
+## 4. Recommended Next Phase (Awaiting Separate Approval)
+
+1. **Multi-Seed Replication of `B1-Clean` (`seeds 1024, 42`):** Establish 3-seed variance bounds for the canonical clean SFT baseline before treating H7 or `B1-Clean` as definitive (`~9.9` GPU-h for 2 additional seeds train + full-val eval).
+2. **Controlled Stage B Comparison (`B2` vs. `B2-Ctx` [H10]):** Because `B1-Clean` recovers report generation (`0%` HO, `0.5127` 5-main micro F1) while textual-context override persists (`86.5%` conflict text-following, `0%` self-error continuation recovery), directly compare:
+   - Validated **`B1-Clean`** and compute-matched **`B1-Clean-Extended`**;
+   - **`B2` (Ordinary Fact QA):** `B1-Clean` + balanced `(Image, Question) → Fact State`;
+   - **`B2-Ctx` (Context-Conditioned Fact QA — H10):** `B1-Clean` + balanced `(Image, Report Context, Question) → Image-supported Fact State` spanning neutral, consistent, conflicting, and self-generated training-split contexts;
+   - **`CF-Matched-QA`** (and counterfactual ranking arms only if visual-selectivity gaps justify them).
+3. **Independent Evaluation Ground Truth:** Obtain authorized PhysioNet **VinDr-CXR** test access (`3,000` PA consensus studies, evaluated strictly against MIMIC-CXR PA-only `n = 526`) plus a 100+100 human report-parser audit to separate independent visual accuracy from MIMIC report-derived agreement.

@@ -86,3 +86,12 @@ Our initial prespecified `max |Δ log_prob| < 0.05` tolerance was calibrated tig
 | **Total Migration / Compatibility Cost** | **`10.20.49.122` / Card 5** | **`364.3 s`** | **`0.1012`** | **`9.62 GB`** | **All `0`** |
 
 This `0.1012` GPU-h is recorded separately from the authorized `13.0` GPU-h experimental budget (`≤ 2.0` GPU-h Task C + `≤ 11.0` GPU-h Tasks D & E).
+
+---
+
+## 5. User-Authorized Task E Evaluation Assist Addendum (`10.20.49.124`)
+
+Following completion of Task D (`B1-Clean` and `B1-RandomDrop`, `1,240` steps each on `10.20.49.122` Cards `5` and `6`), all 8 GPUs on `10.20.49.122` were occupied by external users (`6.6–16.2 GB` VRAM allocated per card). Rather than sharing occupied GPUs or stalling indefinitely, the user explicitly authorized running Task E evaluation on `10.20.49.124` idle Cards `0` and `1` (`0 MiB / 0%`):
+
+- Transferred ONLY the trained `B1-Clean` (`ckpt_final` SHA-256 `85884a14dc15f0b2476d37b8cbb3b7242f4d2fb0a735fa76a737fc848164be08`) and `B1-RandomDrop` (`ckpt_final` SHA-256 `0ced39d8047a55a8e43d2d486e2b7e74899a8159cc74c47ca56993c46efd5f43`) run directories from `10.20.49.122` to `10.20.49.124` via authorized `rsync`, verified bit-identical SHA-256 hashes, ran all Task E evaluations inside an isolated detached worktree (`2bc848d`) without modifying any historical `10.20.49.124` artifacts, and mirrored all new Task E evaluation outputs (`b1_clean_final`, `b1_randomdrop_final`, and JSON metrics) back to authoritative server `10.20.49.122`.
+- Evaluating all four models (`B0`, `B1-Raw`, `B1-Clean`, `B1-RandomDrop`) on the identical `10.20.49.124` `torch 2.11.0+cu126` inference stack additionally eliminated cross-server kernel drift across all four-way comparisons.
