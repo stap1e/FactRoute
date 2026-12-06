@@ -13,8 +13,13 @@ Correctness contract (spec §9.1):
     so training used a causal image block while generation used the
     bidirectional one (review CR-01: max |logit diff| 5.3 on assistant tokens).
 
-Also exposes pure helpers (build_labels / pad_rows / truncate_keep_tail) so the
-masking logic is unit-testable without the real processor.
+Phase 3B extensions (strictly backward-compatible):
+  * `TaskCollator._messages` prepends `inst["context"]` before image tokens when
+    present, matching `MedGemmaBackbone._user_content` verbatim;
+  * `TaskCollator` carries `visual_labels` / `visual_mask` / `images_per_study`
+    when attached to report instances for unified multi-objective training;
+  * `VisualCollator` and `Phase3BCollator` support image-only visual supervision
+    batches (Stage C) without passing any report or answer text to the visual head.
 """
 from typing import List
 
@@ -59,6 +64,7 @@ def truncate_keep_tail(ids: List[int], labels: List[int], max_len: int,
     labels[keep:] = labels[-len(tail):]
     return True
 
+
 def pad_rows(rows, pad_value, max_len=None):
     if max_len is not None:
         rows = [r[:max_len] for r in rows]
@@ -70,7 +76,7 @@ class TaskCollator:
     """Collates TaskDataset instances into SFT batches for any task.
 
     target_text: report findings (report_sft/text_only), YES/NO/UNCERTAIN
-    (fact_prediction), SUPPORTED/CONTRADICTED/INSUFFICIENT (verification).
+    (fact_prediction/context_fact_qa), SUPPORTED/CONTRADICTED/INSUFFICIENT (verification).
 
     Batches carry `token_type_ids` (1 on image tokens, 0 elsewhere, 0 on pads):
     Gemma3 attends bidirectionally inside an image block only when they are
@@ -88,6 +94,8 @@ class TaskCollator:
     def _messages(self, inst, target_text):
         user = {"role": "user", "content": []}
         content = []
+        if inst.get("context"):
+            content.append({"type": "text", "text": inst["context"]})
         for _p in inst.get("image_paths", []):
             content.append({"type": "image"})
         content.append({"type": "text", "text": inst.get(
@@ -121,6 +129,7 @@ class TaskCollator:
     # -- main ---------------------------------------------------------------
     def __call__(self, batch):
         ids_list, labels_list, tt_list, pix, weights_list = [], [], [], [], []
+        vis_labels, vis_masks, imgs_per_study = [], [], []
         n_trunc = 0
         for inst in batch:
             target = inst["target_text"]
@@ -155,6 +164,12 @@ class TaskCollator:
                 weights_list.append(weights)
             if images:
                 pix.append(full_enc.pixel_values)
+                imgs_per_study.append(int(full_enc.pixel_values.shape[0]))
+            else:
+                imgs_per_study.append(0)
+            if "visual_labels" in inst and "visual_mask" in inst:
+                vis_labels.append(inst["visual_labels"])
+                vis_masks.append(inst["visual_mask"])
 
         ids_pad = pad_rows(ids_list, self.pad_id, self.max_len)
         lab_pad = pad_rows(labels_list, IGNORE_INDEX, self.max_len)
@@ -175,6 +190,12 @@ class TaskCollator:
                                                dtype=torch.float32)
         if pix:
             out["pixel_values"] = torch.cat(pix, dim=0)
+            out["images_per_study"] = imgs_per_study
+        if vis_labels:
+            if len(vis_labels) != len(batch):
+                raise ValueError("either every instance of a batch carries visual targets or none")
+            out["visual_labels"] = torch.tensor(vis_labels, dtype=torch.float32)
+            out["visual_mask"] = torch.tensor(vis_masks, dtype=torch.float32)
         if n_trunc:
             out["n_truncated"] = n_trunc
         return out
@@ -200,6 +221,61 @@ class TaskCollator:
             raise ValueError(f"instance {inst.get('study_id')}: {len(tw)} target weights for "
                              f"{len(target_ids)} target tokens")
         return [0.0] * start + [float(w) for w in tw] + [1.0] * len(tail)
+
+
+class VisualCollator:
+    """Image-only collator for Phase 3B Stage C visual supervision (zero text inputs)."""
+
+    def __init__(self, processor):
+        self.processor = processor
+
+    def __call__(self, batch):
+        pix, vis_labels, vis_masks, imgs_per_study = [], [], [], []
+        for inst in batch:
+            images = inst.get("images") or []
+            if not images:
+                raise ValueError(f"visual_only instance {inst.get('study_id')} has no images")
+            ip = getattr(self.processor, "image_processor", None)
+            if ip is not None:
+                enc = ip(images=images, return_tensors="pt")
+                pv = enc["pixel_values"] if isinstance(enc, dict) else enc.pixel_values
+            else:
+                boi = getattr(self.processor.tokenizer, "boi_token", "<start_of_image>")
+                enc = self.processor(
+                    text=[boi * len(images)], images=images,
+                    add_special_tokens=False, return_tensors="pt"
+                )
+                pv = enc["pixel_values"] if isinstance(enc, dict) else enc.pixel_values
+            pix.append(pv)
+            imgs_per_study.append(int(pv.shape[0]))
+            vis_labels.append(inst["visual_labels"])
+            vis_masks.append(inst["visual_mask"])
+        return {
+            "kind": "visual_only",
+            "tasks": ["visual_only"] * len(batch),
+            "study_ids": [b.get("study_id") for b in batch],
+            "patient_ids": [b.get("patient_id") for b in batch],
+            "pixel_values": torch.cat(pix, dim=0),
+            "images_per_study": imgs_per_study,
+            "visual_labels": torch.tensor(vis_labels, dtype=torch.float32),
+            "visual_mask": torch.tensor(vis_masks, dtype=torch.float32),
+        }
+
+
+class Phase3BCollator:
+    """Routes `visual_only` batches to VisualCollator and text/multimodal batches to TaskCollator."""
+
+    def __init__(self, task_collator, visual_collator=None):
+        self.task = task_collator
+        self.visual = visual_collator or VisualCollator(task_collator.processor)
+
+    def __call__(self, batch):
+        tasks = {b.get("task") for b in batch}
+        if tasks == {"visual_only"}:
+            return self.visual(batch)
+        if "visual_only" in tasks:
+            raise ValueError("cannot mix visual_only and text-supervised items in one micro-batch")
+        return self.task(batch)
 
 
 class RankCollator:

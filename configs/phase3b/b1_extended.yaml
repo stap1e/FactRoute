@@ -1,0 +1,12 @@
+experiment_name: b1_extended
+method: b1_extended_report_sft
+# Report-only additional-optimization control matched to B2 / B2-Ctx (2,382 steps)
+# on the identical 19,842 B1-Clean studies (snapshot at 1,240 for 1-epoch parity).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+objectives: {report: 1.0, fact: 0.0, context_fact: 0.0, visual: 0.0}
+training:
+  epochs: 2
+  max_steps: 2382
+  snapshot_steps: [1240, 2382]

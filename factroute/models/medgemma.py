@@ -8,18 +8,19 @@ interface, implemented on verified transformers 5.8.0 behaviour:
     are INTROSPECTED at load (never assumed) and recorded in self.module_map.
 
 Interfaces (project abstractions, not official HF API):
-  forward_report / generate_report / extract_vision_features /
+  forward_report / forward_report_with_visual / generate_report /
+  vision_features / extract_vision_features / projected_features /
   extract_projected_features / extract_multimodal_features /
   predict_fact / verify_fact
-The `extract_*` readers are no-grad (probes only); `projected_features` is the
-grad-carrying twin used by training.
+The `extract_*` readers are no-grad (probes only); `vision_features` and
+`projected_features` are the grad-carrying twins used by training.
 """
 import os
 
 import torch
 
 from ..constants import GEMMA_EOS_TOKEN_IDS
-from .lora import apply_lora, assert_vision_frozen
+from .lora import apply_lora, assert_vision_frozen, parameter_inventory
 from .verifier import FACT_OPTIONS, VERDICT_OPTIONS, option_first_token_ids, option_probabilities
 from .candidate_scoring import (continuation_ids, sequence_log_probs, sequence_log_probs_tensor,
                                 normalise_scores, candidate_probabilities)
@@ -63,10 +64,6 @@ class MedGemmaBackbone:
         adapter_path: load a saved adapter instead. With a non-empty `lora_cfg`
         the adapter (LoRA weights AND `modules_to_save`) stays trainable — the
         resume path; without it everything is frozen for evaluation.
-
-        v1 left `frozen` trainable (883/883 tensors required grad) and, on the
-        adapter path, froze `modules_to_save` and never re-enabled gradient
-        checkpointing (review MJ-10).
         """
         from transformers import AutoProcessor, Gemma3ForConditionalGeneration
 
@@ -99,20 +96,34 @@ class MedGemmaBackbone:
             self._enable_gradient_checkpointing()
         self.model.eval()
         self._introspect_modules()
-        if not self.feature_path_trainable():
-            self._run_frozen_vision_without_grad()
+        self._run_frozen_vision_without_grad()
         return self
 
-    def _run_frozen_vision_without_grad(self):
-        """Setting A: run the frozen vision tower + projector under no_grad.
+    def _vision_tower_trainable(self):
+        if not self._vision_tower:
+            return []
+        return [n for n, p in self._vision_tower.named_parameters() if p.requires_grad]
 
-        With gradient checkpointing, the reentrant checkpoint makes the vision
-        inputs require grad, so a FROZEN SigLIP kept its activations for a
-        backward that can never reach it: one image fitted in 24 GB, the four
-        of a ranking pair did not (observed). Forward values are unchanged;
-        only the unreachable graph is dropped. Nothing happens under settings
-        B/C, where the vision path is trainable."""
-        for mod in (self._vision_tower, self._projector):
+    def _projector_trainable(self):
+        if not self._projector:
+            return []
+        return [n for n, p in self._projector.named_parameters() if p.requires_grad]
+
+    def _run_frozen_vision_without_grad(self):
+        """Wrap frozen vision / projector submodules in no_grad to drop unreachable graphs.
+
+        Setting A: both vision_tower and projector are frozen -> both run under no_grad.
+        Setting B: vision_tower is frozen, projector is trainable -> ONLY vision_tower
+          runs under no_grad, preserving full gradients into projector while saving
+          SigLIP activation memory.
+        Setting C: vision_tower has trainable LoRA -> neither is wrapped in no_grad.
+        """
+        mods = []
+        if not self._vision_tower_trainable():
+            mods.append(self._vision_tower)
+            if not self._projector_trainable():
+                mods.append(self._projector)
+        for mod in mods:
             orig = mod.forward
 
             def frozen(*args, _orig=orig, **kwargs):
@@ -162,22 +173,34 @@ class MedGemmaBackbone:
         if missing:
             raise RuntimeError(f"could not introspect modules {missing}")
 
+    def vision_feature_dim(self, feature_source="vision"):
+        """Introspected output hidden dim of vision_tower (1152) or projector (2560)."""
+        cfg = getattr(self.model, "config", None)
+        if feature_source == "vision":
+            vc = getattr(cfg, "vision_config", None)
+            if vc is not None and getattr(vc, "hidden_size", None):
+                return int(vc.hidden_size)
+            raise RuntimeError("could not introspect vision_config.hidden_size")
+        if feature_source == "projected":
+            tc = getattr(cfg, "text_config", None)
+            if tc is not None and getattr(tc, "hidden_size", None):
+                return int(tc.hidden_size)
+            raise RuntimeError("could not introspect text_config.hidden_size")
+        raise ValueError(f"unknown feature_source {feature_source!r} (vision | projected)")
+
     # ------------------------------------------------------- feature probes
-    @torch.no_grad()
-    def extract_vision_features(self, pixel_values, pooled=False):
+    def vision_features(self, pixel_values, pooled=False):
+        """Vision tower output Z_v = E_v(I), WITH gradient when vision_tower is trainable."""
         out = self._vision_tower(pixel_values=pixel_values)
         hidden = getattr(out, "last_hidden_state", out[0])
         return hidden.mean(dim=1) if pooled else hidden
 
-    def projected_features(self, pixel_values, pooled=True):
-        """Vision tower + multi-modal projector output, WITH gradient.
+    @torch.no_grad()
+    def extract_vision_features(self, pixel_values, pooled=False):
+        return self.vision_features(pixel_values, pooled=pooled)
 
-        The training path for the fact / alignment heads (MultitaskTrainer).
-        Identical to the official `Gemma3Model.get_image_features().pooler_output`
-        (verified equal to 0 on the 4B). Whether a loss on it can reach the
-        backbone is a separate question: under LoRA setting A nothing upstream
-        of these features is trainable — see `feature_path_trainable`.
-        """
+    def projected_features(self, pixel_values, pooled=True):
+        """Vision tower + multi-modal projector output, WITH gradient."""
         vision = self._vision_tower(pixel_values=pixel_values)
         hidden = getattr(vision, "last_hidden_state", vision[0])
         try:
@@ -187,23 +210,27 @@ class MedGemmaBackbone:
         return projected.mean(dim=1) if pooled else projected
 
     def feature_path_trainable(self):
-        """Trainable parameter names inside the vision tower / projector, i.e.
-        the only parameters a loss on `projected_features` could ever update."""
+        """Trainable parameter names inside the vision tower / projector."""
         if not (self._vision_tower and self._projector):
             return []
         return [n for mod in (self._vision_tower, self._projector)
                 for n, p in mod.named_parameters() if p.requires_grad]
 
+    def visual_path_trainable(self, feature_source="vision"):
+        """Trainable parameter names upstream of `feature_source`."""
+        if feature_source == "vision":
+            return self._vision_tower_trainable()
+        if feature_source == "projected":
+            return self.feature_path_trainable()
+        raise ValueError(f"unknown feature_source {feature_source!r} (vision | projected)")
+
+    def parameter_inventory(self, visual_head=None):
+        """Full trainable/frozen parameter inventory across backbone + optional visual head."""
+        return parameter_inventory(self.model, visual_head=visual_head)
+
     def frozen_path_digest(self):
         """SHA-256 over every parameter and buffer of the vision tower and the
-        projector (role, name, shape, float32 bytes).
-
-        LoRA setting A freezes both, so two checkpoints that differ only by
-        their adapter must return the SAME digest; a different one means the
-        frozen path changed and any representation comparison is void until
-        the cause is found. bf16 -> float32 is exact, so the digest does not
-        depend on the casting.
-        """
+        projector (role, name, shape, float32 bytes)."""
         import hashlib
         h = hashlib.sha256()
         n_tensors = n_params = 0
@@ -251,16 +278,44 @@ class MedGemmaBackbone:
         return self.model(**{k: batch[k] for k in _FEATURE_FORWARD_KEYS + ("labels",)
                             if k in batch}, use_cache=False)
 
+    def forward_report_with_visual(self, batch, feature_source="vision"):
+        """Single-pass report forward that ALSO captures live visual tokens Z_v (or Z_p).
+
+        Avoids running the SigLIP vision tower twice per micro-batch during joint
+        report + visual supervision (Phase 3B Stage D). The hook is removed
+        immediately after forward so backward gradient checkpointing is unaffected.
+        """
+        if feature_source == "vision":
+            target_mod = self._vision_tower
+        elif feature_source == "projected":
+            target_mod = self._projector
+        else:
+            raise ValueError(f"unknown feature_source {feature_source!r} (vision | projected)")
+
+        captured = []
+
+        def _capture_hook(_mod, _inp, output):
+            hidden = getattr(output, "last_hidden_state",
+                             output[0] if isinstance(output, tuple) else output)
+            captured.append(hidden)
+
+        handle = target_mod.register_forward_hook(_capture_hook)
+        try:
+            out = self.forward_report(batch)
+        finally:
+            handle.remove()
+
+        if not captured:
+            raise RuntimeError(
+                f"forward_report_with_visual captured no tensor from {feature_source!r} "
+                "(missing pixel_values in batch?)"
+            )
+        return out, captured[-1]
+
     # -------------------------------------------------------------- generation
     def generate_report(self, batch, max_new_tokens=256, do_sample=False,
                         num_beams=1, postprocess=None):
-        """batch: {"images": list[list[PIL]], "texts": list[str]} -> list[str].
-
-        `images` stays NESTED (one list per text): the processor assigns each
-        text its own images that way. A batch whose rows all have no images is
-        a text-only prompt (B6, the M0 no-image condition): the processor must
-        then receive None, not an empty list. A batch that mixes rows with and
-        without images is refused."""
+        """batch: {"images": list[list[PIL]], "texts": list[str]} -> list[str]."""
         self.processor.tokenizer.padding_side = "left"
         texts = [self.processor.apply_chat_template(
             [{"role": "user", "content": (
@@ -344,12 +399,7 @@ class MedGemmaBackbone:
 
     def _encode_candidates(self, prompt, images, candidates, verify=True):
         """Rows prompt + candidate, tokenised once for the prompt (image tokens
-        expanded by the processor) and extended with each candidate's tokens.
-
-        `verify` re-encodes the first candidate through the processor and
-        requires the two routes to agree, so a processor change that alters the
-        expansion fails loudly instead of scoring a shifted span.
-        """
+        expanded by the processor) and extended with each candidate's tokens."""
         proc, tok = self.processor, self.processor.tokenizer
         base = proc(text=[prompt], images=images or None, padding=False,
                     add_special_tokens=False, return_tensors="pt")
@@ -372,15 +422,7 @@ class MedGemmaBackbone:
         return encs, (pix if pix is not None else None)
 
     def _score_rows(self, rows, grad=False, batch_size=None):
-        """Total log-likelihood of every row.
-
-        rows: dicts with ids / tt / prefix / pixel_values (the row's own image(s),
-        None for a text-only row; a call must not mix both kinds). Always in eval
-        mode, so LoRA dropout cannot make two images of a pair differ by noise;
-        grad=True keeps the graph (the ranking objective). Returns a float list
-        (grad=False) or a (n_rows,) tensor (grad=True). `batch_size` rows per
-        forward (default: all rows).
-        """
+        """Total log-likelihood of every row."""
         tok = self.processor.tokenizer
         pad = tok.pad_token_id
         dev = self.device_name
@@ -433,18 +475,7 @@ class MedGemmaBackbone:
     @torch.no_grad()
     def score_questions(self, questions, images=None, candidates=FACT_OPTIONS, context=None,
                         batch_size=12, verify=True):
-        """Sequence log-likelihood of every candidate for every question.
-
-        One list per question: {candidates, n_tokens, log_prob (total),
-        log_prob_per_token, probabilities (softmax of the totals), argmax,
-        n_images, context}. The answer scoring is identical across image
-        interventions because only `images` (and optionally `context`) change.
-
-        Every question is scored in its OWN forward (its candidates form the
-        batch): bf16 forwards are not batch-invariant (differences of ~0.1 nats
-        were measured between batch compositions), so a question must always sit
-        in the same batch whatever the condition.
-        """
+        """Sequence log-likelihood of every candidate for every question."""
         out = []
         for q in questions:
             prompt = self.prompt_text(q, images, context)
@@ -462,13 +493,7 @@ class MedGemmaBackbone:
         return self.score_questions([question], images, candidates, context, batch_size)[0]
 
     def answer_scores(self, questions, images_list, candidates=("YES", "NO"), grad=True):
-        """(n_questions, n_candidates) total log-likelihoods, one image set per
-        question — the training readout of the ranking objective (task F).
-
-        grad=True keeps the graph so the loss reaches the LoRA weights; the
-        forward still runs in eval mode, so the two images of a pair are scored
-        under identical weights and without dropout noise.
-        """
+        """(n_questions, n_candidates) total log-likelihoods, one image set per question."""
         questions, images_list = list(questions), list(images_list)
         if len(questions) != len(images_list):
             raise ValueError("one image set per question")
@@ -477,8 +502,6 @@ class MedGemmaBackbone:
             prompt = self.prompt_text(q, imgs, None)
             encs, pix = self._encode_candidates(prompt, imgs, candidates, verify=False)
             rows += [{**e, "pixel_values": pix} for e in encs]
-        # one row per forward when the graph is kept: a pair's four rows together
-        # exhausted a 24 GB card; separate forwards keep the graph and bound memory
         scores = self._score_rows(rows, grad=grad, batch_size=1 if grad else None)
         if not grad:
             scores = torch.tensor(scores, dtype=torch.float32)
@@ -486,12 +509,7 @@ class MedGemmaBackbone:
 
     # ------------------------------------------------------ layer-wise features (M3)
     def _hidden_all(self, user_content, images, fractions):
-        """Forward of ONE user turn with hidden states at `fractions` of the depth.
-
-        Returns (layers {fraction: (T, D) on the device}, image_mask (T,), attention_mask (T,),
-        n_layers).
-        Always in eval mode (dropout off); the graph is kept when grad is enabled
-        by the caller."""
+        """Forward of ONE user turn with hidden states at `fractions` of the depth."""
         prompt = self.processor.apply_chat_template([{"role": "user", "content": user_content}],
                                                     add_generation_prompt=True, tokenize=False)
         enc = self.processor(text=[prompt], images=images or None, padding=False,
@@ -525,13 +543,7 @@ class MedGemmaBackbone:
                 attn_mask, n_layers)
 
     def pooled_embeddings(self, images=None, texts=None, fraction=1.0):
-        """L2-normalised mean-pooled hidden state at `fraction` of the depth,
-        WITH the graph (the alignment objective, B3).
-
-        images: one study's images -> the image tokens of the image-only prompt
-        (no question, no fact: nothing of a gold answer enters the image side);
-        texts: statements -> one embedding per statement (mean over its tokens).
-        """
+        """L2-normalised mean-pooled hidden state at `fraction` of the depth, WITH graph."""
         if (images is None) == (texts is None):
             raise ValueError("pass either images or texts")
         fraction = (float(fraction),)
@@ -551,18 +563,7 @@ class MedGemmaBackbone:
 
     @torch.no_grad()
     def extract_hidden_states(self, images=None, question=None, fractions=(0.25, 0.5, 0.75, 1.0)):
-        """Language-model hidden states of ONE prompt at `fractions` of the depth.
-
-        The prompt is the generation prompt for `images` (and `question`, when
-        given); nothing about any reference label enters it. Returns
-          n_layers       number of text layers (the hidden-state tuple has n_layers + 1 entries)
-          layers         {fraction: (T, D) float32 CPU tensor}; index i of the model's
-                         tuple is 0 = embeddings and n_layers = final output
-          image_mask     (T,) bool over the image tokens
-          question_span  (start, end) token span of the question, or None
-        Refuses a backbone with trainable parameters: probe features must come
-        from a frozen model.
-        """
+        """Language-model hidden states of ONE prompt at `fractions` of the depth."""
         if any(p.requires_grad for p in self.model.parameters()):
             raise RuntimeError("the backbone is not frozen: probe features come from a frozen model")
         if not images and question is None:
@@ -582,14 +583,7 @@ class MedGemmaBackbone:
                 "image_mask": image_mask.cpu(), "question_span": span, "prompt": prompt}
 
     def question_span(self, prompt, question, full_ids):
-        """Token span of `question` inside the tokenised `prompt`.
-
-        The question's tokens are LOCATED in the real full token ids and must
-        occur exactly once; a template or image expansion that shifts positions
-        cannot silently move the span (counting tokens of the pieces does not
-        work: the image placeholder tokenises to one token more on its own than
-        in context). Raises when the span cannot be verified.
-        """
+        """Token span of `question` inside the tokenised `prompt`."""
         tok = self.processor.tokenizer
         if question not in prompt:
             raise ValueError("the question is not part of the prompt")
@@ -605,11 +599,7 @@ class MedGemmaBackbone:
 
     # ------------------------------------------------------------- persistence
     def save_adapter(self, path):
-        """Save the PEFT adapter (LoRA weights + `modules_to_save`).
-
-        Raises when there is no adapter: v1 silently wrote a checkpoint
-        directory without any weights.
-        """
+        """Save the PEFT adapter (LoRA weights + `modules_to_save`)."""
         from peft import PeftModel
         if not isinstance(self.model, PeftModel):
             raise RuntimeError("nothing to save: the backbone holds no PEFT adapter")
@@ -619,9 +609,7 @@ class MedGemmaBackbone:
             f.write(self.model_dir + "\n")
 
     def load_adapter(self, path):
-        """Restore adapter weights written by save_adapter into the CURRENT
-        PeftModel (the resume path). `load_checkpoint` calls this before the
-        optimizer state, so the restored moments match the restored weights."""
+        """Restore adapter weights written by save_adapter into the CURRENT PeftModel."""
         from peft import PeftModel, get_peft_model_state_dict, set_peft_model_state_dict
         from peft.utils.save_and_load import load_peft_weights
         if not isinstance(self.model, PeftModel):

@@ -1,0 +1,29 @@
+experiment_name: factorial_visual
+method: phase3b_factorial_visual
+# Stage D (2x2 Factorial): Visual=ON (Concept Query), Context=OFF in Setting C (2,382 steps).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora:
+  enabled: true
+  setting: C
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  vision_target_modules: top8_attn
+  include_lm_lora: true
+  train_projector: true
+objectives: {report: 1.0, fact: 0.0, context_fact: 0.0, visual: 0.5}
+visual:
+  head_type: concept_query
+  feature_source: vision
+  allow_frozen_visual_probe: false
+  query_dim: 256
+  num_heads: 8
+  dropout: 0.1
+  use_pos_weight: true
+  min_pos_weight: 0.25
+  max_pos_weight: 10.0
+training:
+  epochs: 2
+  max_steps: 2382
+  snapshot_steps: [1240, 2382]

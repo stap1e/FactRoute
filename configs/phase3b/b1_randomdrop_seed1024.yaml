@@ -1,0 +1,10 @@
+experiment_name: b1_randomdrop
+method: b1_randomdrop_report_sft
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 1024
+studies_manifest_rel: phase3a_pp/manifests/pilot_train_20k_b1_randomdrop_seed2026.jsonl
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+objectives: {report: 1.0, fact: 0.0, context_fact: 0.0, visual: 0.0}
+training:
+  epochs: 1
+  snapshot_steps: [310, 620, 930, 1240]

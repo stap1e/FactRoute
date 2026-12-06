@@ -1,0 +1,11 @@
+experiment_name: b2_ctx_fact_qa
+method: b2_context_fact_qa
+# Stage B: Report SFT + Context-Conditioned Fact QA (exact same 18,275 QA pairs as B2,
+# balanced neutral / consistent / conflicting / self-erroneous draft contexts, 2,382 steps).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+objectives: {report: 1.0, fact: 0.0, context_fact: 1.0, visual: 0.0}
+training:
+  epochs: 1
+  snapshot_steps: [1240, 2382]

@@ -1,0 +1,18 @@
+experiment_name: factorial_context
+method: phase3b_factorial_context
+# Stage D (2x2 Factorial): Visual=OFF, Context=ON in Setting C (2,382 steps).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora:
+  enabled: true
+  setting: C
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  vision_target_modules: top8_attn
+  include_lm_lora: true
+  train_projector: true
+objectives: {report: 1.0, fact: 0.0, context_fact: 1.0, visual: 0.0}
+training:
+  epochs: 1
+  snapshot_steps: [1240, 2382]

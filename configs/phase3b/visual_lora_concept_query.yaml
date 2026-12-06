@@ -1,0 +1,35 @@
+experiment_name: visual_lora_concept_query
+method: visual_lora_concept_query
+# Stage C (Setting C-VisOnly): Top-8 SigLIP attention LoRA + Medical Concept Query.
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora:
+  enabled: true
+  setting: C
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  vision_target_modules: top8_attn
+  include_lm_lora: false
+  train_projector: false
+objectives: {report: 0.0, fact: 0.0, context_fact: 0.0, visual: 1.0}
+visual:
+  head_type: concept_query
+  feature_source: vision
+  allow_frozen_visual_probe: false
+  query_dim: 256
+  num_heads: 8
+  dropout: 0.1
+  use_pos_weight: true
+  min_pos_weight: 0.25
+  max_pos_weight: 10.0
+training:
+  learning_rate: 5.0e-5
+  vision_learning_rate: 5.0e-5
+  visual_head_learning_rate: 5.0e-4
+  per_device_batch_size: 4
+  gradient_accumulation_steps: 4
+  epochs: 2
+  gradient_checkpointing: false
+  save_every_steps: 400
+  snapshot_steps: []

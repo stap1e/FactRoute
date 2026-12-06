@@ -1,0 +1,10 @@
+experiment_name: b2_fact_qa
+method: b2_ordinary_fact_qa
+# Stage B: Report SFT + ordinary Fact QA (19,842 reports + 18,275 QA = 2,382 steps).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora: {enabled: true, rank: 16, alpha: 32, dropout: 0.05, setting: A}
+objectives: {report: 1.0, fact: 1.0, context_fact: 0.0, visual: 0.0}
+training:
+  epochs: 1
+  snapshot_steps: [1240, 2382]

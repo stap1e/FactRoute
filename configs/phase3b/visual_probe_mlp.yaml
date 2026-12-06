@@ -1,0 +1,25 @@
+experiment_name: visual_probe_mlp
+method: visual_probe_mlp
+# Stage C (A2): Frozen MedSigLIP + Global MLP Probe (probing experiment ONLY).
+inherit_base: configs/phase3b/_base_phase3b.yaml
+seed: 2026
+lora: {enabled: false}
+objectives: {report: 0.0, fact: 0.0, context_fact: 0.0, visual: 1.0}
+visual:
+  head_type: mlp
+  feature_source: vision
+  allow_frozen_visual_probe: true
+  hidden_dim: 512
+  dropout: 0.1
+  use_pos_weight: true
+  min_pos_weight: 0.25
+  max_pos_weight: 10.0
+training:
+  learning_rate: 1.0e-3
+  visual_head_learning_rate: 1.0e-3
+  per_device_batch_size: 8
+  gradient_accumulation_steps: 2
+  epochs: 2
+  gradient_checkpointing: false
+  save_every_steps: 400
+  snapshot_steps: []
